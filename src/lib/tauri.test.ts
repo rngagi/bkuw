@@ -37,6 +37,18 @@ describe("Tauri adapter", () => {
     expect(openUrlMock).toHaveBeenCalledWith("https://dictionary.account.workers.dev/");
     await expect(backend.openPublicWebsite("https://example.com")).rejects.toThrow("Invalid workers.dev URL");
   });
+  it("validates release checks and opens only the fixed latest Release page", async () => {
+    invokeMock.mockResolvedValue({ currentVersion: "1.0.0", latestVersion: "1.1.0", updateAvailable: true });
+    await expect(backend.checkLatestRelease()).resolves.toMatchObject({ latestVersion: "1.1.0", updateAvailable: true });
+    expect(invokeMock).toHaveBeenCalledWith("check_latest_release", {});
+    await backend.openLatestRelease();
+    const url = "https://github.com/rngagi/bkuw/releases/latest";
+    expect(openUrlMock).toHaveBeenCalledWith(url);
+    const opener = mainWindowCapability.permissions.find((permission) => typeof permission === "object" && permission.identifier === "opener:allow-open-url") as { allow: { url: string }[] };
+    expect(opener.allow).toContainEqual({ url });
+    invokeMock.mockResolvedValue({ currentVersion: "1.0.0", latestVersion: 11, updateAvailable: true });
+    await expect(backend.checkLatestRelease()).rejects.toThrow();
+  });
   it("validates environment results and allows every documented help link", async () => {
     invokeMock.mockResolvedValue({ state: "missingPackages", path: "C:\\TeX\\xelatex.exe", version: "XeTeX", missingFiles: ["fancybox.sty"], diagnosticPath: null });
     await expect(backend.checkLatexEnvironment()).resolves.toMatchObject({ state: "missingPackages", missingFiles: ["fancybox.sty"] });

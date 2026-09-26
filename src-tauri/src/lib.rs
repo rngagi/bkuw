@@ -7,6 +7,7 @@ mod export;
 mod font_manager;
 mod ordering;
 mod publish;
+mod release_notice;
 mod search;
 
 use commands::AppState;
@@ -73,6 +74,7 @@ pub fn run() {
             commands::publish_site,
             commands::cancel_publish,
             commands::retry_publish_cleanup,
+            commands::check_latest_release,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

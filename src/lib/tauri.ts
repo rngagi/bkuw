@@ -86,7 +86,23 @@ export const publishHelpUrls = {
   accountSetup: "https://developers.cloudflare.com/fundamentals/account/create-account/",
 } as const;
 
+const releaseNoticeSchema = z.object({
+  currentVersion: z.string(),
+  latestVersion: z.string(),
+  updateAvailable: z.boolean(),
+});
+
+export type ReleaseNotice = z.infer<typeof releaseNoticeSchema>;
+
+const latestReleaseUrl = "https://github.com/rngagi/bkuw/releases/latest";
+
 export const backend = {
+  checkLatestRelease(): Promise<ReleaseNotice> {
+    return call("check_latest_release", {}, releaseNoticeSchema);
+  },
+  openLatestRelease(): Promise<void> {
+    return openUrl(latestReleaseUrl);
+  },
   copyText(value: string): Promise<void> {
     return writeText(value);
   },

@@ -59,6 +59,9 @@
         },
         {
           "url": "https://*.workers.dev/*"
+        },
+        {
+          "url": "https://github.com/rngagi/bkuw/releases/latest"
         }
       ]
     }

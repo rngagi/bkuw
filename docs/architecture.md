@@ -228,6 +228,7 @@ R2 bucket 固定由 Worker 名稱衍生為 `<worker-name>-media`；Rust 在載�
 - Vitest + React Testing Library 測互動、autosave、translations、validation 與 nested editors。
 - WebdriverIO Tauri service 執行主要 desktop workflow smoke test。
 - GitHub Actions 分成 Ubuntu 快速檢查、portable XeLaTeX、Windows x64 與 macOS Apple Silicon 驗證，以及獨立的 release workflow。觸發條件、版本判定、權限、安裝包與 Draft Release 復原程序由 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)、[`.github/workflows/release.yml`](../.github/workflows/release.yml) 與[發布流程](distribution.md)共同定義。
+- `release_notice` 由 Rust 向固定的 `rngagi/bkuw` GitHub API URL 查詢最新正式 Release，以三段整數版本比較目前版本和 tag。React 只透過 `src/lib/tauri.ts` 的 typed command 接收結果；啟動查詢失敗時不阻擋專案工作，手動檢查則顯示錯誤。下載按鈕只開啟固定的 GitHub 最新 Release 頁面，bkuw 不下載或安裝更新檔，也不啟用 Tauri updater 或平台簽章。
 
 ### 匯出精靈與本機 TeX 環境
 

@@ -173,4 +173,4 @@ bkuw 自行管理 portable font packs，不依賴 OS 已安裝字型，也不把
 
 ## 明確排除
 
-不包含 bkuw accounts、cloud sync、team collaboration、permissions、一般用途 server backend、匯入既有專案、Big5 CSV、mobile、AI transcription、ASR、ELAN-style timeline、waveform segmentation、Git syncing、code signing、notarization、auto-update，或未經主動觸發的資料上傳。Cloudflare 公開辭典是唯一的雲端部署功能；它使用使用者自己的 Account ID 與 API Token，且只在按下發佈或更新時傳輸公開快照與媒體。受信任的 `main` version commit 通過 exact-SHA CI 後建立 unsigned Draft GitHub Release，人工檢查安裝包、checksums 與說明後再發布。
+不包含 bkuw accounts、cloud sync、team collaboration、permissions、一般用途 server backend、匯入既有專案、Big5 CSV、mobile、AI transcription、ASR、ELAN-style timeline、waveform segmentation、Git syncing、code signing、notarization、自動下載或安裝更新，或未經主動觸發的資料上傳。bkuw 啟動時會非阻塞地查詢 GitHub 最新正式 Release；若版本較新，只顯示提醒並由使用者自行前往 Release 頁面下載安裝。離線或查詢失敗不影響本機工作，也可手動重新檢查。Cloudflare 公開詞典是唯一的雲端部署功能；它使用使用者自己的 Account ID 與 API Token，且只在按下發佈或更新時傳輸公開快照與媒體。受信任的 `main` version commit 通過 exact-SHA CI 後建立 unsigned Draft GitHub Release，人工檢查安裝包、checksums 與說明後再發布。

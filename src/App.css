@@ -105,6 +105,9 @@ textarea { min-height: 72px; resize: vertical; }
 .start-actions, .header-actions, .project-title, .row-actions, .inline-field, .dialog-actions { display: flex; align-items: center; gap: 8px; }
 .start-actions { justify-content: center; margin-top: 28px; }
 .header-preferences { display: flex; align-items: center; gap: 2px; }
+.update-banner { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 5px 16px; border-bottom: 1px solid var(--border); background: var(--muted); font-size: 13px; }
+.update-banner span { flex: 1; }
+.update-banner-error { color: var(--destructive); }
 .locale-select { display: flex; align-items: center; gap: 6px; color: var(--muted-foreground); }
 .locale-select select { border: 0; background: transparent; padding: 4px; }
 .font-manager-button { position: relative; color: var(--muted-foreground); }

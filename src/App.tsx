@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Group, Panel, Separator } from "react-resizable-panels";
-import { CloudUpload, FileOutput, FolderX, ListOrdered, Plus, Search, Settings } from "lucide-react";
+import { CloudUpload, FileOutput, FolderX, ListOrdered, Plus, RefreshCw, Search, Settings } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "./components/ui/Button";
@@ -15,7 +15,7 @@ import { ProjectStart } from "./features/projects/ProjectStart";
 import { SettingsDialog } from "./features/settings/SettingsDialog";
 import { SortOrderDialog } from "./features/settings/SortOrderDialog";
 import { installTauriZoomShortcuts } from "./lib/appZoom";
-import { backend, CommandError } from "./lib/tauri";
+import { backend, CommandError, type ReleaseNotice } from "./lib/tauri";
 import type { EntrySortSettings, EntrySummary, LexicalEntry, ManualSortItem, ProjectSnapshot, WritingSystem } from "./types/domain";
 
 function prepareEntryForms(entry: LexicalEntry, writingSystems: WritingSystem[]): LexicalEntry {
@@ -66,6 +66,11 @@ function App() {
   const [loadingEntry, setLoadingEntry] = useState(false);
   const [fontStatus, setFontStatus] = useState<FontStatus>(() => "__TAURI_INTERNALS__" in window ? "checking" : "ready");
   const [fontManagerOpen, setFontManagerOpen] = useState(false);
+  const [releaseNotice, setReleaseNotice] = useState<ReleaseNotice | null>(null);
+  const [updateMessage, setUpdateMessage] = useState<"current" | "failed" | "invalid" | "openFailed" | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const updateCheckStarted = useRef(false);
   const fontCheckStarted = useRef(false);
   const editorRef = useRef<EntryEditorHandle>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -76,6 +81,34 @@ function App() {
   }, []);
 
   useEffect(() => installTauriZoomShortcuts(() => setError({ key: "error.zoom_failed" })), []);
+
+  const checkUpdates = useCallback(async (manual: boolean) => {
+    setCheckingUpdates(true);
+    if (manual) { setUpdateDismissed(false); setUpdateMessage(null); }
+    try {
+      const notice = await backend.checkLatestRelease();
+      setReleaseNotice(notice.updateAvailable ? notice : null);
+      setUpdateMessage(manual && !notice.updateAvailable ? "current" : null);
+    } catch (value) {
+      if (manual) {
+        setReleaseNotice(null);
+        setUpdateMessage(value instanceof CommandError && value.code === "update_response_invalid" ? "invalid" : "failed");
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window) || updateCheckStarted.current) return;
+    updateCheckStarted.current = true;
+    void checkUpdates(false);
+  }, [checkUpdates]);
+
+  async function openLatestRelease() {
+    try { await backend.openLatestRelease(); }
+    catch { setUpdateMessage("openFailed"); }
+  }
 
   const checkFonts = useCallback(async () => {
     if (!("__TAURI_INTERNALS__" in window)) { setFontStatus("ready"); return; }
@@ -245,14 +278,23 @@ function App() {
     return () => unlisten?.();
   }, [showError, snapshot]);
 
-  if (!snapshot) return <><ProjectStart fontStatus={fontStatus} onManageFonts={() => setFontManagerOpen(true)} onProject={(project, isNew) => { setSnapshot(project); setEntries(project.entries); setError(null); setOnboarding(isNew); setSettingsOpen(isNew); }} onError={showError} />{error && <ErrorBanner error={error} className="start-error" onClose={() => setError(null)} />}{fontManagerOpen && <div className="font-manager-overlay"><FontSetup autoContinue={false} canClose onContinue={() => { setFontManagerOpen(false); void checkFonts(); }} /></div>}</>;
+  const updateBanner = !updateDismissed && (releaseNotice || updateMessage) ? (
+    <div className={`update-banner${updateMessage === "failed" || updateMessage === "invalid" || updateMessage === "openFailed" ? " update-banner-error" : ""}`} role="status">
+      <span>{releaseNotice ? t("updates.available", { version: releaseNotice.latestVersion }) : t(`updates.${updateMessage}`)}{releaseNotice && updateMessage === "openFailed" && ` ${t("updates.openFailed")}`}</span>
+      {releaseNotice && <Button size="small" variant="primary" onClick={() => void openLatestRelease()}>{t("updates.download")}</Button>}
+      <Button size="icon" variant="ghost" onClick={() => setUpdateDismissed(true)} aria-label={t("common.close")}>×</Button>
+    </div>
+  ) : null;
+
+  if (!snapshot) return <><ProjectStart fontStatus={fontStatus} onManageFonts={() => setFontManagerOpen(true)} onProject={(project, isNew) => { setSnapshot(project); setEntries(project.entries); setError(null); setOnboarding(isNew); setSettingsOpen(isNew); }} onError={showError} onCheckUpdates={() => void checkUpdates(true)} checkingUpdates={checkingUpdates} updateBanner={updateBanner} />{error && <ErrorBanner error={error} className="start-error" onClose={() => setError(null)} />}{fontManagerOpen && <div className="font-manager-overlay"><FontSetup autoContinue={false} canClose onContinue={() => { setFontManagerOpen(false); void checkFonts(); }} /></div>}</>;
 
   return (
     <main className="app-shell">
       <header className="app-header">
         <div className="project-title"><strong>bkuw</strong><span aria-hidden="true">/</span><span>{snapshot.project.name}</span></div>
-        <div className="header-actions"><div className="header-preferences"><LocaleSelect /><FontManagerButton status={fontStatus} onClick={() => setFontManagerOpen(true)} /></div>{snapshot.entrySortSettings.mode === "manual" && <Button size="small" onClick={() => setSortOrderOpen(true)}><ListOrdered size={15} />{t("sorting.manageManual")}</Button>}<Button size="small" onClick={() => setPublishOpen(true)}><CloudUpload size={15} />{websitePublished ? t("publish.update") : t("publish.title")}</Button><Button size="small" onClick={() => setExportOpen(true)}><FileOutput size={15} />{t("export.title")}</Button><Button size="small" onClick={() => { setOnboarding(false); setSettingsOpen(true); }}><Settings size={15} />{t("common.settings")}</Button><Button size="small" variant="ghost" onClick={() => void closeProject()}><FolderX size={15} />{t("workspace.closeProject")}</Button></div>
+        <div className="header-actions"><div className="header-preferences"><LocaleSelect /><FontManagerButton status={fontStatus} onClick={() => setFontManagerOpen(true)} /><Button size="small" variant="ghost" disabled={checkingUpdates} onClick={() => void checkUpdates(true)}><RefreshCw size={14} />{t(checkingUpdates ? "updates.checking" : "updates.check")}</Button></div>{snapshot.entrySortSettings.mode === "manual" && <Button size="small" onClick={() => setSortOrderOpen(true)}><ListOrdered size={15} />{t("sorting.manageManual")}</Button>}<Button size="small" onClick={() => setPublishOpen(true)}><CloudUpload size={15} />{websitePublished ? t("publish.update") : t("publish.title")}</Button><Button size="small" onClick={() => setExportOpen(true)}><FileOutput size={15} />{t("export.title")}</Button><Button size="small" onClick={() => { setOnboarding(false); setSettingsOpen(true); }}><Settings size={15} />{t("common.settings")}</Button><Button size="small" variant="ghost" onClick={() => void closeProject()}><FolderX size={15} />{t("workspace.closeProject")}</Button></div>
       </header>
+      {updateBanner}
       {error && <ErrorBanner error={error} onClose={() => setError(null)} />}
       <Group orientation="horizontal" className="workspace">
         <Panel defaultSize="31%" minSize="240px" maxSize="520px" className="list-pane">

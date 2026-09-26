@@ -15,6 +15,13 @@ const resources = {
       },
 
       app: { name: "bkuw", tagline: "Arrange words. Keep the fieldwork local." },
+      updates: {
+        check: "Check for updates", checking: "Checking…", available: "bkuw {{version}} is available.",
+        download: "Go to download", current: "bkuw is up to date.",
+        failed: "Could not check GitHub Releases. Check your connection and try again.",
+        invalid: "GitHub returned release information bkuw could not read.",
+        openFailed: "Could not open the GitHub Release page.",
+      },
       common: {
         add: "Add", cancel: "Cancel", close: "Close", create: "Create", delete: "Delete",
         open: "Open", save: "Save", settings: "Settings", remove: "Remove", undo: "Undo",
@@ -302,6 +309,13 @@ const resources = {
       },
 
       app: { name: "bkuw", tagline: "整理詞語，讓田野資料留在本機。" },
+      updates: {
+        check: "檢查更新", checking: "檢查中…", available: "bkuw {{version}} 已發布。",
+        download: "前往下載", current: "bkuw 已是最新版本。",
+        failed: "無法檢查 GitHub Releases，請確認網路連線後重試。",
+        invalid: "GitHub 回傳的版本資訊無法讀取。",
+        openFailed: "無法開啟 GitHub Release 頁面。",
+      },
       common: {
         add: "新增", cancel: "取消", close: "關閉", create: "建立", delete: "刪除", open: "開啟",
         save: "儲存", settings: "設定", remove: "移除", undo: "復原", moveUp: "上移", moveDown: "下移", details: "詳細資訊",

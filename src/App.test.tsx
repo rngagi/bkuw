@@ -33,6 +33,8 @@ const { backendMock, prepareImageMock } = vi.hoisted(() => ({
     listFontPacks: vi.fn(),
     installFontPacks: vi.fn(),
     getPublishState: vi.fn(),
+    checkLatestRelease: vi.fn(),
+    openLatestRelease: vi.fn(),
   },
   prepareImageMock: vi.fn(),
 }));
@@ -48,6 +50,9 @@ vi.mock("./lib/tauri", () => ({
       this.details = details;
     }
   },
+}));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ onCloseRequested: () => Promise.resolve(() => {}), destroy: vi.fn() }),
 }));
 vi.mock("./lib/imageCompression", () => ({
   prepareSenseImage: prepareImageMock,
@@ -105,6 +110,8 @@ describe("App keyboard and delete workflow", () => {
       deployment: null,
       connection: { connected: false, accountId: null, workersSubdomain: null, credentialPersisted: false },
     });
+    backendMock.checkLatestRelease.mockResolvedValue({ currentVersion: "1.0.0", latestVersion: "1.0.0", updateAvailable: false });
+    backendMock.openLatestRelease.mockResolvedValue(undefined);
     backendMock.createEntry.mockResolvedValue(entry);
     backendMock.queryEntries.mockResolvedValue([]);
     backendMock.listSenseImages.mockResolvedValue([]);
@@ -153,6 +160,41 @@ describe("App keyboard and delete workflow", () => {
     expect(screen.getByRole("img", { name: "bkuw" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Your fieldwork helper" })).toBeInTheDocument();
     expect(screen.queryByText("Create a project for a language or open an existing .bkuw folder.")).not.toBeInTheDocument();
+  });
+
+  it("shows a download link only for a newer release", async () => {
+    backendMock.checkLatestRelease.mockResolvedValueOnce({ currentVersion: "1.0.0", latestVersion: "1.1.0", updateAvailable: true });
+    render(<App />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(await screen.findByText("bkuw 1.1.0 is available.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Go to download" }));
+    await waitFor(() => expect(backendMock.openLatestRelease).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(await screen.findByText("bkuw is up to date.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Go to download" })).not.toBeInTheDocument();
+  });
+
+  it("checks once on desktop startup without delaying project onboarding", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    try {
+      backendMock.checkLatestRelease.mockResolvedValueOnce({ currentVersion: "1.0.0", latestVersion: "1.1.0", updateAvailable: true });
+      render(<App />);
+      expect(screen.getByRole("button", { name: "Create project" })).toBeEnabled();
+      expect(await screen.findByText("bkuw 1.1.0 is available.")).toBeInTheDocument();
+      expect(backendMock.checkLatestRelease).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps manual check failures visible without blocking the start screen", async () => {
+    backendMock.checkLatestRelease.mockRejectedValueOnce(new CommandError("update_check_failed", "offline"));
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(await screen.findByText("Could not check GitHub Releases. Check your connection and try again.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create project" })).toBeEnabled();
   });
 
   it("keeps font preparation out of onboarding and opens it from the header icon", async () => {

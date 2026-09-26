@@ -1,7 +1,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
-import { FileSpreadsheet, FolderOpen, Plus, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { FileSpreadsheet, FolderOpen, Plus, RefreshCw, X } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { FontManagerButton, type FontStatus } from "../fonts/FontManagerButton";
@@ -15,9 +15,12 @@ interface ProjectStartProps {
   onManageFonts?(): void;
   onProject(snapshot: ProjectSnapshot, isNew: boolean): void;
   onError(error: unknown): void;
+  onCheckUpdates(): void;
+  checkingUpdates: boolean;
+  updateBanner: ReactNode;
 }
 
-export function ProjectStart({ fontStatus, onManageFonts, onProject, onError }: ProjectStartProps) {
+export function ProjectStart({ fontStatus, onManageFonts, onProject, onError, onCheckUpdates, checkingUpdates, updateBanner }: ProjectStartProps) {
   const { t } = useTranslation();
   const canAnimateBrand = typeof window !== "undefined" && typeof window.matchMedia === "function";
   const [brandAnimationDone, setBrandAnimationDone] = useState(!canAnimateBrand);
@@ -79,7 +82,8 @@ export function ProjectStart({ fontStatus, onManageFonts, onProject, onError }: 
 
   return (
     <main className="start-screen">
-      <header className="start-header"><strong>bkuw</strong><div className="header-preferences"><LocaleSelect />{fontStatus && onManageFonts && <FontManagerButton status={fontStatus} onClick={onManageFonts} />}</div></header>
+      <header className="start-header"><strong>bkuw</strong><div className="header-preferences"><LocaleSelect />{fontStatus && onManageFonts && <FontManagerButton status={fontStatus} onClick={onManageFonts} />}<Button size="small" variant="ghost" disabled={checkingUpdates} onClick={onCheckUpdates}><RefreshCw size={14} />{t(checkingUpdates ? "updates.checking" : "updates.check")}</Button></div></header>
+      {updateBanner}
       <section className="start-content" aria-labelledby="start-title">
         <div className="brand-mark" role="img" aria-label="bkuw">
           {Array.from("bkuw").map((letter, index) => <span className="brand-letter" data-letter-index={index} key={`${letter}-${index}`}>{letter}</span>)}

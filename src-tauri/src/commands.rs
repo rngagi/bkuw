@@ -41,6 +41,14 @@ pub struct AppState {
 }
 
 #[tauri::command]
+pub async fn check_latest_release(
+    app: AppHandle,
+) -> AppResult<crate::release_notice::ReleaseNotice> {
+    let version = app.package_info().version.to_string();
+    run_blocking(move || crate::release_notice::check_latest_release(&version)).await
+}
+
+#[tauri::command]
 pub fn get_publish_state(state: State<'_, AppState>) -> AppResult<PublishState> {
     let guard = active_session(&state)?;
     let session = guard
