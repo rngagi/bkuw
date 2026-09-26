@@ -74,6 +74,8 @@ pub fn run() {
             commands::publish_site,
             commands::cancel_publish,
             commands::retry_publish_cleanup,
+            commands::revoke_publish_site,
+            commands::resume_publish_site,
             commands::check_latest_release,
         ])
         .run(tauri::generate_context!())

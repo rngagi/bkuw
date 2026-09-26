@@ -20,10 +20,10 @@ use crate::{
         DeletedEntry, EntryForm, EntryRelation, EntrySenseSummary, EntrySortMode,
         EntrySortSettingsV2, EntrySortSource, EntrySummary, Example, ExampleForm, ExportSettingsV1,
         FontPreset, LatexExportSettings, LexicalEntry, ManualSortLayoutV1, Project,
-        ProjectSnapshot, PublishDeploymentState, PublishSettingsV1, RelatedEntriesMode,
-        RemoveSenseImageRequest, ReverseIndexMode, SaveEntryRequest, SectionMode, Sense,
-        SenseImage, SenseImageContent, SenseImageMutation, UpdateProjectSettingsRequest,
-        WritingSystem,
+        ProjectSnapshot, PublishDeploymentState, PublishLifecycleStatus, PublishSettingsV1,
+        RelatedEntriesMode, RemoveSenseImageRequest, ReverseIndexMode, SaveEntryRequest,
+        SectionMode, Sense, SenseImage, SenseImageContent, SenseImageMutation,
+        UpdateProjectSettingsRequest, WritingSystem,
     },
     error::{AppError, AppResult},
     search::{normalize_text, search_key},
@@ -36,7 +36,8 @@ const ENTRY_ORDERING_MIGRATION: &str = include_str!("../migrations/004_entry_ord
 const SENSE_SEARCH_MIGRATION: &str = include_str!("../migrations/005_sense_search.sql");
 const SENSE_IMAGES_MIGRATION: &str = include_str!("../migrations/006_sense_images.sql");
 const PUBLISH_SITE_MIGRATION: &str = include_str!("../migrations/008_publish_site.sql");
-const LATEST_SCHEMA_VERSION: i64 = 8;
+const PUBLISH_LIFECYCLE_MIGRATION: &str = include_str!("../migrations/009_publish_lifecycle.sql");
+const LATEST_SCHEMA_VERSION: i64 = 9;
 
 pub struct ProjectSession {
     root: PathBuf,
@@ -1001,10 +1002,14 @@ impl ProjectSession {
         self.connection
             .query_row(
                 "SELECT account_id, worker_name, bucket_name, workers_subdomain, public_url,
-                        worker_version_id, corpus_sha256, last_published_at, cleanup_pending
+                        worker_version_id, corpus_sha256, last_published_at, cleanup_pending,
+                        lifecycle_status
                  FROM publish_deployments LIMIT 1",
                 [],
                 |row| {
+                    let status: String = row.get(9)?;
+                    let lifecycle_status = PublishLifecycleStatus::from_database(&status)
+                        .ok_or(rusqlite::Error::InvalidQuery)?;
                     Ok(PublishDeploymentState {
                         version: 1,
                         account_id: row.get(0)?,
@@ -1016,6 +1021,7 @@ impl ProjectSession {
                         corpus_sha256: row.get(6)?,
                         last_published_at: row.get(7)?,
                         cleanup_pending: row.get::<_, i64>(8)? != 0,
+                        lifecycle_status,
                     })
                 },
             )
@@ -1030,14 +1036,16 @@ impl ProjectSession {
         self.connection.execute(
             "INSERT INTO publish_deployments(
                project_id, version, account_id, worker_name, bucket_name, workers_subdomain,
-               public_url, worker_version_id, corpus_sha256, last_published_at, cleanup_pending)
-             VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+               public_url, worker_version_id, corpus_sha256, last_published_at, cleanup_pending,
+               lifecycle_status)
+             VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(project_id) DO UPDATE SET account_id=excluded.account_id,
                worker_name=excluded.worker_name, bucket_name=excluded.bucket_name,
                workers_subdomain=excluded.workers_subdomain, public_url=excluded.public_url,
                worker_version_id=excluded.worker_version_id, corpus_sha256=excluded.corpus_sha256,
                last_published_at=excluded.last_published_at,
-               cleanup_pending=excluded.cleanup_pending",
+               cleanup_pending=excluded.cleanup_pending,
+               lifecycle_status=excluded.lifecycle_status",
             params![
                 project_id,
                 value.account_id,
@@ -1049,8 +1057,41 @@ impl ProjectSession {
                 value.corpus_sha256,
                 value.last_published_at,
                 i64::from(value.cleanup_pending),
+                value.lifecycle_status.as_str(),
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn set_publish_lifecycle_status(
+        &mut self,
+        expected: PublishLifecycleStatus,
+        next: PublishLifecycleStatus,
+    ) -> AppResult<()> {
+        let changed = self.connection.execute(
+            "UPDATE publish_deployments SET lifecycle_status = ?1 WHERE lifecycle_status = ?2",
+            params![next.as_str(), expected.as_str()],
+        )?;
+        if changed != 1 {
+            return Err(AppError::new(
+                "publish_lifecycle_conflict",
+                "The website state changed. Reload it and retry.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn delete_publish_deployment(&mut self) -> AppResult<()> {
+        let changed = self.connection.execute(
+            "DELETE FROM publish_deployments WHERE lifecycle_status = 'deleting'",
+            [],
+        )?;
+        if changed != 1 {
+            return Err(AppError::new(
+                "publish_lifecycle_conflict",
+                "The website state changed. Reload it and retry.",
+            ));
+        }
         Ok(())
     }
 }
@@ -1360,6 +1401,20 @@ fn migrate(connection: &mut Connection, root: &Path) -> AppResult<()> {
         transaction.execute_batch(PUBLISH_SITE_MIGRATION)?;
         transaction.execute(
             "INSERT INTO schema_migrations(version, applied_at) VALUES (8, ?1)",
+            params![now()],
+        )?;
+    }
+    if current < 9 {
+        let has_lifecycle_status: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('publish_deployments') WHERE name = 'lifecycle_status')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_lifecycle_status {
+            transaction.execute_batch(PUBLISH_LIFECYCLE_MIGRATION)?;
+        }
+        transaction.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (9, ?1)",
             params![now()],
         )?;
     }
@@ -2480,8 +2535,9 @@ mod tests {
         AttachSenseImageRequest, CorpusPartOfSpeech, CreateProjectRequest, DeleteEntryRequest,
         EntryForm, EntryRelation, EntrySortMode, EntrySortSettingsV2, EntrySortSource, Example,
         ExampleForm, ExportKind, ExportProjectRequest, FontPreset, ManualSortItem,
-        ManualSortLayoutV1, PublishDeploymentState, RelatedEntriesMode, RemoveSenseImageRequest,
-        SaveEntryRequest, Sense, UpdateProjectSettingsRequest, WritingSystem,
+        ManualSortLayoutV1, PublishDeploymentState, PublishLifecycleStatus, RelatedEntriesMode,
+        RemoveSenseImageRequest, SaveEntryRequest, Sense, UpdateProjectSettingsRequest,
+        WritingSystem,
     };
     use crate::font_manager::FontManager;
 
@@ -2540,10 +2596,16 @@ mod tests {
                 corpus_sha256: "0".repeat(64),
                 last_published_at: "2026-09-21T00:00:00Z".into(),
                 cleanup_pending: false,
+                lifecycle_status: PublishLifecycleStatus::Active,
             })
             .expect("save deployment");
         let root = session.snapshot().expect("snapshot").root_path;
         session.close().expect("close");
+
+        let legacy = rusqlite::Connection::open(std::path::Path::new(&root).join("project.sqlite"))
+            .expect("open legacy database");
+        legacy.execute_batch("ALTER TABLE publish_deployments DROP COLUMN lifecycle_status; DELETE FROM schema_migrations WHERE version = 9;").expect("simulate schema 8");
+        drop(legacy);
 
         let mut reopened = ProjectSession::open(root).expect("reopen");
         assert_eq!(reopened.load_publish_settings().expect("reload"), settings);
@@ -2562,6 +2624,50 @@ mod tests {
                 .expect_err("resource names are locked")
                 .code,
             "publish_resource_locked"
+        );
+        assert_eq!(
+            reopened
+                .load_publish_deployment()
+                .unwrap()
+                .unwrap()
+                .lifecycle_status,
+            PublishLifecycleStatus::Active
+        );
+        reopened
+            .set_publish_lifecycle_status(
+                PublishLifecycleStatus::Active,
+                PublishLifecycleStatus::Suspending,
+            )
+            .unwrap();
+        reopened
+            .set_publish_lifecycle_status(
+                PublishLifecycleStatus::Suspending,
+                PublishLifecycleStatus::Suspended,
+            )
+            .unwrap();
+        assert_eq!(
+            reopened
+                .load_publish_deployment()
+                .unwrap()
+                .unwrap()
+                .lifecycle_status,
+            PublishLifecycleStatus::Suspended
+        );
+        assert_eq!(
+            reopened.delete_publish_deployment().unwrap_err().code,
+            "publish_lifecycle_conflict"
+        );
+        reopened
+            .set_publish_lifecycle_status(
+                PublishLifecycleStatus::Suspended,
+                PublishLifecycleStatus::Deleting,
+            )
+            .unwrap();
+        reopened.delete_publish_deployment().unwrap();
+        assert!(reopened.load_publish_deployment().unwrap().is_none());
+        assert_eq!(
+            reopened.load_publish_settings().unwrap().title,
+            "Public Test Dictionary"
         );
     }
 

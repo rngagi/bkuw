@@ -119,7 +119,7 @@ Project 自動排序可選擇以 writing system 或語意類別分組。Writing-
 
 ## 發佈公開辭典網站
 
-Header 提供「發佈網站」精靈；首次是設定並發佈，已有成功 deployment 時沿用同一組 Cloudflare 資源更新。精靈以新手可完成的 checklist 說明網站公開性、Workers Free plan、R2 checkout／免費額度與可能費用，並連到 Cloudflare 官方註冊、帳號與 R2 頁面。bkuw 只在使用者按下發佈時上傳，不背景同步。v1 固定使用 `workers.dev`，不處理自訂網域、網站刪除、回復、排程或 OAuth。
+Header 提供「發佈網站」精靈；首次是設定並發佈，已有成功 deployment 時沿用同一組 Cloudflare 資源更新。精靈以新手可完成的 checklist 說明網站公開性、Workers Free plan、R2 checkout／免費額度與可能費用，並連到 Cloudflare 官方註冊、帳號與 R2 頁面。bkuw 只在使用者按下發佈時上傳，不背景同步。v1 固定使用 `workers.dev`，不處理自訂網域、版本回復、排程或 OAuth。
 
 網站設定與 deployment 欄位由 [`PublishSettingsV1` 與 `PublishDeploymentState`](../src-tauri/src/domain.rs) 定義；resource name、`<worker-name>-media` 衍生規則及 25 MiB Static Assets 限制由 [`src-tauri/src/publish.rs`](../src-tauri/src/publish.rs) 的 `media_bucket_name`、`validate_settings` 與 `STATIC_ASSET_LIMIT` 定義。
 
@@ -130,6 +130,8 @@ Header 提供「發佈網站」精靈；首次是設定並發佈，已有成功 
 檢查前 flush autosave，Rust 建立不可變 publication snapshot，顯示詞項、義項、例句與媒體數量、預計網址、上傳／保留／待刪除媒體及 bytes。發佈時固定列出驗證、準備資源、上傳媒體、上傳網站、部署、線上驗證、清理與完成，個別標示尚未開始、執行中、已完成或失敗位置；進度條顯示目前階段的檔案數或 bytes。主要詞形、媒體路徑與 SHA-256、Markdown link、writing-system selection 及 25 MiB corpus JSON 上限都在發佈前阻擋。正式網站為桌面雙欄、手機列表／細項介面，支援 Unicode case／diacritic folding、hash deep-link、單一音檔播放、圖片 lazy loading、keyboard focus、200% 文字縮放、reduced motion、選填 info，以及跟隨系統後可保存的亮暗切換。公開詞項與分段標題直接沿用專案目前的自動或完全自訂排序，不在瀏覽器重新排序。亮色按鈕顯示月亮，深色顯示太陽；右下固定連到 bkuw 網站的小膠囊。發佈成功頁以原生剪貼簿複製網址，並用系統瀏覽器開啟正規化後的 `workers.dev/` 網址。
 
 每個 project 使用一個 Worker 與一個專用 R2 bucket。網站程式與 `data/corpus.json` 使用 Workers Static Assets，圖片及 WebM 以 SHA-256 content-addressed key 放在 R2，Worker 以同網域提供 GET／HEAD／Range。更新只傳遠端缺少或大小不同的媒體；新 corpus digest、首頁與至少一個媒體線上驗證成功後才清理不再使用的 `media/` objects。bucket marker 與 Worker version annotation 不符時停止，不覆寫其他資源；清理失敗不讓已上線網站回報失敗，會保存 pending 狀態供下次重試。
+
+目前網站可由使用者明確撤銷。選「僅下線」會停用該 Worker 的 `workers.dev` 正式與預覽網址，保留 Worker、R2 媒體與本機發佈紀錄；既有版本與部署網址仍可能可存取，確認畫面會說明。下線後須按「重新上線」才恢復原先發佈內容，更新網站功能暫停；恢復時驗證資源擁有權及已保存的 corpus digest。選「完整刪除」會先核對 Worker 與 bucket 的專案擁有權，只接受 bkuw 管理的媒體與 owner marker，再依序停用網址、刪除 Worker、清空並刪除專用 bucket。全部成功才移除本機 deployment；本機辭典、網站設定與 Cloudflare 連線保留。中途失敗會保存可重試狀態，未確認擁有權時停止刪除。
 
 ## 語言支援
 

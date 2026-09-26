@@ -149,6 +149,12 @@ export const backend = {
   retryPublishCleanup() {
     return call("retry_publish_cleanup", {}, z.number());
   },
+  revokePublishSite(mode: "suspend" | "delete") {
+    return call("revoke_publish_site", { mode }, publishStateSchema);
+  },
+  resumePublishSite() {
+    return call("resume_publish_site", {}, publishStateSchema);
+  },
   openLanguageCodeRegistry(): Promise<void> {
     return openUrl("https://iso639-3.sil.org/code_tables/639/data");
   },

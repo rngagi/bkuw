@@ -598,6 +598,47 @@ pub struct PublishDeploymentState {
     pub corpus_sha256: String,
     pub last_published_at: String,
     pub cleanup_pending: bool,
+    pub lifecycle_status: PublishLifecycleStatus,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PublishLifecycleStatus {
+    Active,
+    Suspending,
+    Suspended,
+    Resuming,
+    Deleting,
+}
+
+impl PublishLifecycleStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Suspending => "suspending",
+            Self::Suspended => "suspended",
+            Self::Resuming => "resuming",
+            Self::Deleting => "deleting",
+        }
+    }
+
+    pub fn from_database(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Self::Active),
+            "suspending" => Some(Self::Suspending),
+            "suspended" => Some(Self::Suspended),
+            "resuming" => Some(Self::Resuming),
+            "deleting" => Some(Self::Deleting),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RevokePublishMode {
+    Suspend,
+    Delete,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

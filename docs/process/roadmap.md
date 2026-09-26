@@ -8,6 +8,7 @@
 - [ ] Windows x64：安裝包內音訊工具、各來源格式匯入、播放、拖曳與麥克風錄音。
 - [ ] macOS：真實麥克風錄製、試聽與儲存，並用實際詞彙確認音質。
 - [ ] Cloudflare：完成一次差異更新，確認只上傳變更內容、公開資料更新及舊媒體清理。
+- [ ] Cloudflare：以真實帳號驗收網站下線、重新上線與完整刪除，確認正式網址與遠端資源狀態。
 
 ## 候選工作
 
@@ -18,4 +19,4 @@
 - [ ] Regex search。
 - [ ] IPA helper、tags、bibliography／source reference。
 - [ ] 完整 Trash manager、批次編輯、匯出 profile 管理。
-- [ ] 已發佈網站的刪除、版本回復、自訂網域與 OAuth。
+- [ ] 已發佈網站的版本回復、自訂網域與 OAuth。

@@ -10,10 +10,10 @@ use crate::{
         CsvImportResult, CsvInspection, CsvPreviewRequest, DeleteEntryRequest, DeletedEntry,
         EntrySortSettingsV2, EntrySummary, ExportKind, ExportPreview, ExportProjectRequest,
         ExportResult, ExportSettingsV1, FontInstallProgress, FontPackStatus, LexicalEntry,
-        ManualSortLayoutV1, ProjectSnapshot, PublishPreview, PublishProgress, PublishRequest,
-        PublishResult, PublishSettingsV1, PublishState, RemoveSenseImageRequest, SaveEntryRequest,
-        SenseImage, SenseImageContent, SenseImageMutation, TexEngineStatus,
-        UpdateProjectSettingsRequest,
+        ManualSortLayoutV1, ProjectSnapshot, PublishLifecycleStatus, PublishPreview,
+        PublishProgress, PublishRequest, PublishResult, PublishSettingsV1, PublishState,
+        RemoveSenseImageRequest, RevokePublishMode, SaveEntryRequest, SenseImage,
+        SenseImageContent, SenseImageMutation, TexEngineStatus, UpdateProjectSettingsRequest,
     },
     error::{AppError, AppResult},
 };
@@ -80,6 +80,21 @@ pub async fn connect_cloudflare(
     app: AppHandle,
     request: ConnectCloudflareRequest,
 ) -> AppResult<CloudflareConnectionStatus> {
+    {
+        let state = app.state::<AppState>();
+        let guard = active_session(&state)?;
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
+        if let Some(deployment) = session.load_publish_deployment()?
+            && deployment.account_id != request.account_id.trim()
+        {
+            return Err(AppError::new(
+                "cloudflare_account_mismatch",
+                "Reconnect the Cloudflare account used to publish this website.",
+            ));
+        }
+    }
     run_blocking(move || {
         let state = app.state::<AppState>();
         crate::publish::connect(
@@ -143,6 +158,9 @@ pub async fn preview_publish(app: AppHandle) -> AppResult<PublishPreview> {
             .as_ref()
             .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
         let deployment = session.load_publish_deployment()?;
+        if let Some(value) = &deployment {
+            require_active_publication(value.lifecycle_status)?;
+        }
         (
             session.publish_snapshot()?,
             session.load_publish_settings()?,
@@ -169,6 +187,7 @@ pub async fn publish_site(
     request: PublishRequest,
     on_progress: Channel<PublishProgress>,
 ) -> AppResult<PublishResult> {
+    let _operation = app.state::<AppState>().publish_runtime.begin_operation()?;
     let (snapshot, settings, account_id, project_id) = {
         let state = app.state::<AppState>();
         let guard = active_session(&state)?;
@@ -178,6 +197,9 @@ pub async fn publish_site(
         let snapshot = session.publish_snapshot()?;
         let project_id = snapshot.export.project.id.clone();
         let deployment = session.load_publish_deployment()?;
+        if let Some(value) = &deployment {
+            require_active_publication(value.lifecycle_status)?;
+        }
         let account_id = deployment
             .as_ref()
             .map(|value| value.account_id.clone())
@@ -230,6 +252,7 @@ pub fn cancel_publish(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub async fn retry_publish_cleanup(app: AppHandle) -> AppResult<usize> {
+    let _operation = app.state::<AppState>().publish_runtime.begin_operation()?;
     let (snapshot, settings, deployment, project_id) = {
         let state = app.state::<AppState>();
         let guard = active_session(&state)?;
@@ -242,6 +265,7 @@ pub async fn retry_publish_cleanup(app: AppHandle) -> AppResult<usize> {
                 "This project has not been published.",
             )
         })?;
+        require_active_publication(deployment.lifecycle_status)?;
         let snapshot = session.publish_snapshot()?;
         let project_id = snapshot.export.project.id.clone();
         (
@@ -288,6 +312,203 @@ pub async fn retry_publish_cleanup(app: AppHandle) -> AppResult<usize> {
             .save_publish_deployment(&deployment)?;
     }
     Ok(deleted)
+}
+
+fn require_active_publication(status: PublishLifecycleStatus) -> AppResult<()> {
+    if status == PublishLifecycleStatus::Active {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            "publish_not_active",
+            "Restore or finish the website operation before publishing.",
+        ))
+    }
+}
+
+fn project_deployment(
+    app: &AppHandle,
+) -> AppResult<(String, crate::domain::PublishDeploymentState)> {
+    let state = app.state::<AppState>();
+    let guard = active_session(&state)?;
+    let session = guard
+        .as_ref()
+        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
+    let project_id = session.snapshot()?.project.id;
+    let deployment = session.load_publish_deployment()?.ok_or_else(|| {
+        AppError::new(
+            "publish_not_deployed",
+            "This project has not been published.",
+        )
+    })?;
+    Ok((project_id, deployment))
+}
+
+fn transition_publication(
+    app: &AppHandle,
+    project_id: &str,
+    expected: PublishLifecycleStatus,
+    next: PublishLifecycleStatus,
+) -> AppResult<()> {
+    let state = app.state::<AppState>();
+    let mut guard = active_session(&state)?;
+    let session = guard
+        .as_mut()
+        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
+    if session.snapshot()?.project.id != project_id {
+        return Err(AppError::new(
+            "project_changed",
+            "Another project was opened during the website operation.",
+        ));
+    }
+    session.set_publish_lifecycle_status(expected, next)
+}
+
+#[tauri::command]
+pub async fn revoke_publish_site(
+    app: AppHandle,
+    mode: RevokePublishMode,
+) -> AppResult<PublishState> {
+    let _operation = app.state::<AppState>().publish_runtime.begin_operation()?;
+    let (project_id, deployment) = project_deployment(&app)?;
+    let status = deployment.lifecycle_status;
+    let app_for_remote = app.clone();
+    match mode {
+        RevokePublishMode::Suspend => {
+            if status != PublishLifecycleStatus::Active
+                && status != PublishLifecycleStatus::Suspending
+            {
+                return Err(AppError::new(
+                    "publish_lifecycle_conflict",
+                    "This website cannot be taken offline from its current state.",
+                ));
+            }
+            let check_deployment = deployment.clone();
+            let check_project = project_id.clone();
+            run_blocking(move || {
+                let state = app_for_remote.state::<AppState>();
+                crate::publish::preflight_suspend(
+                    &state.publish_runtime,
+                    &check_deployment,
+                    &check_project,
+                )
+            })
+            .await?;
+            if status == PublishLifecycleStatus::Active {
+                transition_publication(
+                    &app,
+                    &project_id,
+                    status,
+                    PublishLifecycleStatus::Suspending,
+                )?;
+            }
+            let app_for_remote = app.clone();
+            let remote_project = project_id.clone();
+            run_blocking(move || {
+                let state = app_for_remote.state::<AppState>();
+                crate::publish::suspend(&state.publish_runtime, &deployment, &remote_project)
+            })
+            .await?;
+            transition_publication(
+                &app,
+                &project_id,
+                PublishLifecycleStatus::Suspending,
+                PublishLifecycleStatus::Suspended,
+            )?;
+        }
+        RevokePublishMode::Delete => {
+            if status != PublishLifecycleStatus::Active
+                && status != PublishLifecycleStatus::Suspended
+                && status != PublishLifecycleStatus::Deleting
+            {
+                return Err(AppError::new(
+                    "publish_lifecycle_conflict",
+                    "This website cannot be deleted from its current state.",
+                ));
+            }
+            let check_deployment = deployment.clone();
+            let check_project = project_id.clone();
+            run_blocking(move || {
+                let state = app_for_remote.state::<AppState>();
+                crate::publish::preflight_delete(
+                    &state.publish_runtime,
+                    &check_deployment,
+                    &check_project,
+                    status == PublishLifecycleStatus::Deleting,
+                )
+            })
+            .await?;
+            if status != PublishLifecycleStatus::Deleting {
+                transition_publication(
+                    &app,
+                    &project_id,
+                    status,
+                    PublishLifecycleStatus::Deleting,
+                )?;
+            }
+            let app_for_remote = app.clone();
+            let remote_project = project_id.clone();
+            run_blocking(move || {
+                let state = app_for_remote.state::<AppState>();
+                crate::publish::delete_publication(
+                    &state.publish_runtime,
+                    &deployment,
+                    &remote_project,
+                )
+            })
+            .await?;
+            let state = app.state::<AppState>();
+            let mut guard = active_session(&state)?;
+            let session = guard
+                .as_mut()
+                .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
+            if session.snapshot()?.project.id != project_id {
+                return Err(AppError::new(
+                    "project_changed",
+                    "Another project was opened during the website operation.",
+                ));
+            }
+            session.delete_publish_deployment()?;
+        }
+    }
+    get_publish_state(app.state())
+}
+
+#[tauri::command]
+pub async fn resume_publish_site(app: AppHandle) -> AppResult<PublishState> {
+    let _operation = app.state::<AppState>().publish_runtime.begin_operation()?;
+    let (project_id, deployment) = project_deployment(&app)?;
+    let status = deployment.lifecycle_status;
+    if status != PublishLifecycleStatus::Suspended && status != PublishLifecycleStatus::Resuming {
+        return Err(AppError::new(
+            "publish_lifecycle_conflict",
+            "This website cannot be restored from its current state.",
+        ));
+    }
+    let check_deployment = deployment.clone();
+    let check_project = project_id.clone();
+    let app_for_remote = app.clone();
+    run_blocking(move || {
+        let state = app_for_remote.state::<AppState>();
+        crate::publish::preflight_resume(&state.publish_runtime, &check_deployment, &check_project)
+    })
+    .await?;
+    if status == PublishLifecycleStatus::Suspended {
+        transition_publication(&app, &project_id, status, PublishLifecycleStatus::Resuming)?;
+    }
+    let app_for_remote = app.clone();
+    let remote_project = project_id.clone();
+    run_blocking(move || {
+        let state = app_for_remote.state::<AppState>();
+        crate::publish::resume(&state.publish_runtime, &deployment, &remote_project)
+    })
+    .await?;
+    transition_publication(
+        &app,
+        &project_id,
+        PublishLifecycleStatus::Resuming,
+        PublishLifecycleStatus::Active,
+    )?;
+    get_publish_state(app.state())
 }
 
 fn lock_state<'a>(

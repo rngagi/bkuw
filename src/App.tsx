@@ -16,7 +16,7 @@ import { SettingsDialog } from "./features/settings/SettingsDialog";
 import { SortOrderDialog } from "./features/settings/SortOrderDialog";
 import { installTauriZoomShortcuts } from "./lib/appZoom";
 import { backend, CommandError, type ReleaseNotice } from "./lib/tauri";
-import type { EntrySortSettings, EntrySummary, LexicalEntry, ManualSortItem, ProjectSnapshot, WritingSystem } from "./types/domain";
+import type { EntrySortSettings, EntrySummary, LexicalEntry, ManualSortItem, ProjectSnapshot, PublishLifecycleStatus, WritingSystem } from "./types/domain";
 
 function prepareEntryForms(entry: LexicalEntry, writingSystems: WritingSystem[]): LexicalEntry {
   const known = new Set(writingSystems.map((system) => system.id));
@@ -59,7 +59,7 @@ function App() {
   const [sortOrderOpen, setSortOrderOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
-  const [websitePublished, setWebsitePublished] = useState(false);
+  const [websiteLifecycle, setWebsiteLifecycle] = useState<PublishLifecycleStatus | null>(null);
   const [onboarding, setOnboarding] = useState(false);
   const [error, setError] = useState<{ key: string; detail?: string } | null>(null);
   const [deletedId, setDeletedId] = useState<string | null>(null);
@@ -142,9 +142,9 @@ function App() {
   }, [refreshEntries, search, snapshot?.project.id]);
 
   useEffect(() => {
-    if (!snapshot) { setWebsitePublished(false); return; }
+    if (!snapshot) { setWebsiteLifecycle(null); return; }
     let active = true;
-    void backend.getPublishState().then((value) => { if (active) setWebsitePublished(Boolean(value.deployment)); }).catch(() => undefined);
+    void backend.getPublishState().then((value) => { if (active) setWebsiteLifecycle(value.deployment?.lifecycleStatus ?? null); }).catch(() => undefined);
     return () => { active = false; };
   }, [snapshot?.project.id]);
 
@@ -292,7 +292,7 @@ function App() {
     <main className="app-shell">
       <header className="app-header">
         <div className="project-title"><strong>bkuw</strong><span aria-hidden="true">/</span><span>{snapshot.project.name}</span></div>
-        <div className="header-actions"><div className="header-preferences"><LocaleSelect /><FontManagerButton status={fontStatus} onClick={() => setFontManagerOpen(true)} /><Button size="small" variant="ghost" disabled={checkingUpdates} onClick={() => void checkUpdates(true)}><RefreshCw size={14} />{t(checkingUpdates ? "updates.checking" : "updates.check")}</Button></div>{snapshot.entrySortSettings.mode === "manual" && <Button size="small" onClick={() => setSortOrderOpen(true)}><ListOrdered size={15} />{t("sorting.manageManual")}</Button>}<Button size="small" onClick={() => setPublishOpen(true)}><CloudUpload size={15} />{websitePublished ? t("publish.update") : t("publish.title")}</Button><Button size="small" onClick={() => setExportOpen(true)}><FileOutput size={15} />{t("export.title")}</Button><Button size="small" onClick={() => { setOnboarding(false); setSettingsOpen(true); }}><Settings size={15} />{t("common.settings")}</Button><Button size="small" variant="ghost" onClick={() => void closeProject()}><FolderX size={15} />{t("workspace.closeProject")}</Button></div>
+        <div className="header-actions"><div className="header-preferences"><LocaleSelect /><FontManagerButton status={fontStatus} onClick={() => setFontManagerOpen(true)} /><Button size="small" variant="ghost" disabled={checkingUpdates} onClick={() => void checkUpdates(true)}><RefreshCw size={14} />{t(checkingUpdates ? "updates.checking" : "updates.check")}</Button></div>{snapshot.entrySortSettings.mode === "manual" && <Button size="small" onClick={() => setSortOrderOpen(true)}><ListOrdered size={15} />{t("sorting.manageManual")}</Button>}<Button size="small" onClick={() => setPublishOpen(true)}><CloudUpload size={15} />{websiteLifecycle === "active" ? t("publish.update") : websiteLifecycle ? t("publish.manage") : t("publish.title")}</Button><Button size="small" onClick={() => setExportOpen(true)}><FileOutput size={15} />{t("export.title")}</Button><Button size="small" onClick={() => { setOnboarding(false); setSettingsOpen(true); }}><Settings size={15} />{t("common.settings")}</Button><Button size="small" variant="ghost" onClick={() => void closeProject()}><FolderX size={15} />{t("workspace.closeProject")}</Button></div>
       </header>
       {updateBanner}
       {error && <ErrorBanner error={error} onClose={() => setError(null)} />}
@@ -310,7 +310,7 @@ function App() {
       <SettingsDialog open={settingsOpen} onboarding={onboarding} snapshot={snapshot} onOpenChange={(open) => { setSettingsOpen(open); if (!open) setOnboarding(false); }} onSave={saveSettings} onManageManual={() => setSortOrderOpen(true)} onManageFonts={() => { setSettingsOpen(false); setFontManagerOpen(true); }} />
       <SortOrderDialog open={sortOrderOpen} snapshot={snapshot} onOpenChange={setSortOrderOpen} onSave={saveManualSortLayout} />
       <ExportDialog open={exportOpen} snapshot={snapshot} onOpenChange={setExportOpen} onFlush={flush} onSetAnalysisLanguage={setAnalysisLanguage} onNavigateEntry={(id) => { setExportOpen(false); void selectEntry(id); }} />
-      <PublishDialog open={publishOpen} snapshot={snapshot} onOpenChange={setPublishOpen} onFlush={flush} onDeploymentChange={setWebsitePublished} />
+      <PublishDialog open={publishOpen} snapshot={snapshot} onOpenChange={setPublishOpen} onFlush={flush} onDeploymentChange={setWebsiteLifecycle} />
       {fontManagerOpen && <div className="font-manager-overlay"><FontSetup autoContinue={false} canClose onContinue={() => { setFontManagerOpen(false); void checkFonts(); }} /></div>}
     </main>
   );

@@ -143,7 +143,7 @@ Entry forms 在 frontend 依 writing-system settings 自動補齊並固定排序
 
 Migration 2 新增 `metadata_options`。Migration 3 新增 `projects.analysis_language` 與 `export_settings`。Migration 4 新增 entry section override、versioned sort settings 與 manual layout。Migration 5 新增並以 Rust Unicode folding 回填 `senses.search_key`。Migration 6 新增 `sense_images`，媒體檔則放在 project 的 `media/images/`。Migration 7 新增 `audio_attachments`，以互斥的 sense/example 外鍵及 cascade delete 維持擁有者，音檔位於 `media/audio/`。舊 schema 開啟時仍遵守先建立一致性 SQLite backup、再於 transaction 套用 migration 的規則。
 
-Migration 8 新增 `publish_settings` 與 `publish_deployments`。前者保存 versioned 網站設定與固定 Cloudflare resource names；後者保存 Account ID、Worker、bucket、workers.dev subdomain、公開 URL、遠端版本、corpus digest、最後發佈時間與 cleanup state。API Token 不在 schema 內，複製 project 到另一台裝置時必須重新連線。
+Migration 8 新增 `publish_settings` 與 `publish_deployments`。前者保存 versioned 網站設定與固定 Cloudflare resource names；後者保存 Account ID、Worker、bucket、workers.dev subdomain、公開 URL、遠端版本、corpus digest、最後發佈時間與 cleanup state。Migration 9 加入 `active`／`suspending`／`suspended`／`resuming`／`deleting` 生命週期狀態；既有 deployment 預設為 `active`。API Token 不在 schema 內，複製 project 到另一台裝置時必須重新連線。
 
 ## 排序模組
 
@@ -212,7 +212,7 @@ React Hook Form 管理 entry aggregate draft，Zod 負責 frontend validation。
 
 ## 網站發佈架構
 
-Rust `publish` 是 Cloudflare 發佈的單一 deep module。公開 Tauri seam 只有 state、connect／disconnect、settings、preview、publish、cancel 與 cleanup retry；React 經 `src/lib/tauri.ts` 的 Zod DTO 呼叫，不持有 Token、不讀 project media，也不直接發 HTTP。`PublishRuntime` 將 Token 保存至平台 credential store，失敗才使用 process-memory fallback，並集中管理 active account 與 cancellation flag。
+Rust `publish` 是 Cloudflare 發佈的單一 deep module。公開 Tauri seam 包含 state、connect／disconnect、settings、preview、publish、cancel、cleanup retry、revoke 與 resume；React 經 `src/lib/tauri.ts` 的 Zod DTO 呼叫，不持有 Token、不讀 project media，也不直接發 HTTP。`PublishRuntime` 將 Token 保存至平台 credential store，失敗才使用 process-memory fallback，並集中管理 active account、cancellation flag 與單次網站操作 guard。
 
 `ProjectSession` 在 project lock 內建立完整 `PublishSnapshot`，包含 project ordering 的 live aggregates、每個 entry 的 section label、sense-image metadata 與 sense／example audio metadata；Cloudflare I/O 在 background executor 執行，不長時間持有 session mutex。Snapshot builder 依 publisher 選擇過濾 forms、notes 與 relations，並將既定 entry order 與 section label 原樣輸出，public template 不另行排序。Primary form 同時負責唯一 Unicode slug 與 relation headword。POS 只輸出於 sense、圖片只輸出於 sense，音檔只輸出於 sense 或 example。只有 info Markdown 轉 HTML；其他 notes 全部作純文字 JSON。
 
@@ -221,6 +221,8 @@ Rust `publish` 是 Cloudflare 發佈的單一 deep module。公開 Tauri seam �
 R2 bucket 固定由 Worker 名稱衍生為 `<worker-name>-media`；Rust 在載入與儲存設定時重算，frontend 只能顯示衍生值。R2 Object API upload 將 object bytes 直接放在 request body 並設定對應 Content-Type，不使用 multipart。R2 物件固定為 `media/images/<sha256>.png` 與 `media/audio/<sha256>.webm`。本機讀取前 canonicalize project path 並重算 SHA-256；遠端 bucket 必須具有相同 project ID 的 `.bkuw/owner.json`，Worker settings 的 `workers/tag` 也必須相同，否則 fail closed。媒體 Worker 只處理 `/media/`，支援 GET、HEAD、Range、ETag、正確 Content-Type 與 immutable cache。Cloudflare client 對 429／5xx 及暫時性網路錯誤做有界 retry 並尊重秒數形式 `Retry-After`；Worker module multipart 一律帶入明確 filename，未知 deployment 結果先讀 ownership state，再以精確 corpus SHA-256 health check 決定是否進入 cleanup。
 
 發佈成功前不刪遠端媒體。Health check 最多 60 秒，比對首頁、完整 corpus bytes digest 與至少一個媒體 HEAD；通過後才將已驗證 project bucket 的 stale `media/` keys 刪除。失敗的 delete 記錄 `cleanup_pending`，不撤回已成功部署的網站。Static Assets 單檔超過 25 MiB 在 preview 阻擋；v1 不分片。
+
+撤銷在 Cloudflare 寫入前保存 pending lifecycle，連線中斷後可由同一操作重試。僅下線透過 Worker script subdomain API 同時停用 production 與 preview route，保留資源；重新上線先核對 Worker tag 與 bucket owner marker，再啟用 route 並以已保存的 corpus digest 做 health check，失敗時嘗試重新下線。完整刪除先驗證兩個資源及 bucket 全部 object key，拒絕非 bkuw 媒體或 owner marker；關閉 route、刪 Worker、刪媒體、最後刪 marker 與空 bucket。已消失的資源在 `deleting` 重試時視為完成；無法確認仍存在的資源屬於目前專案時停止。本機 deployment 只在遠端兩個資源均不存在後刪除。
 
 ## 驗證策略
 

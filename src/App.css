@@ -164,7 +164,13 @@ textarea { min-height: 72px; resize: vertical; }
 .publish-checklist ol { margin: 0; padding-left: 22px; color: var(--muted-foreground); }
 .publish-existing { display: grid; gap: 3px; }
 .publish-existing a, .publish-success a { color: var(--primary); overflow-wrap: anywhere; }
+.publish-existing code { overflow-wrap: anywhere; }
 .publish-existing span, .field-help { color: var(--muted-foreground); font-size: 12px; }
+.publish-existing-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.publish-existing .publish-lifecycle-status { color: var(--foreground); font-weight: 650; }
+.publish-revoke-confirm { display: grid; gap: 8px; padding: 13px 14px; border: 1px solid var(--primary); border-radius: 6px; }
+.publish-revoke-confirm p { margin: 0; overflow-wrap: anywhere; }
+.publish-notice { padding: 9px 11px; border-left: 3px solid var(--primary); background: var(--muted); }
 .check-row { display: flex; align-items: center; gap: 8px; min-height: 30px; }
 .check-row input { width: 16px; height: 16px; accent-color: var(--primary); }
 .check-row small { color: var(--muted-foreground); }

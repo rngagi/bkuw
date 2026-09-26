@@ -363,6 +363,7 @@ export const publishDeploymentSchema = z.object({
   version: z.literal(1), accountId: z.string(), workerName: z.string(), bucketName: z.string(),
   workersSubdomain: z.string(), publicUrl: z.string(), workerVersionId: nullableText,
   corpusSha256: z.string(), lastPublishedAt: z.string(), cleanupPending: z.boolean(),
+  lifecycleStatus: z.enum(["active", "suspending", "suspended", "resuming", "deleting"]),
 });
 export const publishStateSchema = z.object({
   settings: publishSettingsSchema, deployment: publishDeploymentSchema.nullable(),
@@ -386,6 +387,7 @@ export const publishResultSchema = z.object({
   deletedMediaCount: z.number(), cleanupPending: z.boolean(), lastPublishedAt: z.string(),
 });
 export type PublishSettings = z.infer<typeof publishSettingsSchema>;
+export type PublishLifecycleStatus = z.infer<typeof publishDeploymentSchema>["lifecycleStatus"];
 export type PublishState = z.infer<typeof publishStateSchema>;
 export type PublishPreview = z.infer<typeof publishPreviewSchema>;
 export type PublishProgress = z.infer<typeof publishProgressSchema>;

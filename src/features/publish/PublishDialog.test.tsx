@@ -10,6 +10,7 @@ const { backendMock } = vi.hoisted(() => ({
     connectCloudflare: vi.fn(), updateWorkersSubdomain: vi.fn(), disconnectCloudflare: vi.fn(), savePublishSettings: vi.fn(),
     previewPublish: vi.fn(), publishSite: vi.fn(), cancelPublish: vi.fn(),
     copyText: vi.fn(), openPublicWebsite: vi.fn(), retryPublishCleanup: vi.fn(),
+    revokePublishSite: vi.fn(), resumePublishSite: vi.fn(),
   },
 }));
 vi.mock("../../lib/tauri", () => ({
@@ -35,6 +36,13 @@ const snapshot: ProjectSnapshot = {
 };
 const settings: PublishSettings = { version: 1, title: "Test dictionary", description: null, locale: "en", infoMarkdown: null, includeEntryNotes: false, includeExampleNotes: false, includeRelations: false, writingSystemIds: ["primary", "ipa"], workerName: "bkuw-test-12345678", bucketName: "bkuw-test-12345678-media" };
 const connected: PublishState = { settings, deployment: null, connection: { connected: true, accountId: "0123456789abcdef0123456789abcdef", workersSubdomain: "test-dictionary", credentialPersisted: true } };
+const deployed: PublishState = { ...connected, deployment: {
+  version: 1, accountId: connected.connection.accountId!, workerName: settings.workerName,
+  bucketName: settings.bucketName, workersSubdomain: "test-dictionary",
+  publicUrl: "https://bkuw-test-12345678.test-dictionary.workers.dev",
+  workerVersionId: "version-1", corpusSha256: "a".repeat(64),
+  lastPublishedAt: "2026-09-21T00:00:00Z", cleanupPending: false, lifecycleStatus: "active",
+} };
 
 describe("PublishDialog", () => {
   beforeEach(async () => {
@@ -44,6 +52,8 @@ describe("PublishDialog", () => {
     backendMock.openPublicWebsite.mockResolvedValue(undefined);
     backendMock.updateWorkersSubdomain.mockImplementation(async (workersSubdomain) => ({ ...connected.connection, workersSubdomain }));
     backendMock.savePublishSettings.mockImplementation(async (value) => value);
+    backendMock.revokePublishSite.mockImplementation(async (mode) => mode === "delete" ? connected : { ...deployed, deployment: { ...deployed.deployment!, lifecycleStatus: "suspended" } });
+    backendMock.resumePublishSite.mockResolvedValue(deployed);
     backendMock.previewPublish.mockResolvedValue({ snapshotToken: "snapshot", publicUrl: "https://bkuw-test-12345678.test-dictionary.workers.dev", entryCount: 2, senseCount: 3, exampleCount: 1, imageCount: 1, audioCount: 2, uploadMediaCount: 3, unchangedMediaCount: 0, deleteMediaCount: 0, uploadBytes: 1024, issues: [] });
     backendMock.publishSite.mockImplementation(async (_token, onProgress) => {
       onProgress({ phase: "complete", completedItems: 1, totalItems: 1, uploadedBytes: 1024, totalBytes: 1024 });
@@ -90,6 +100,41 @@ describe("PublishDialog", () => {
     expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open website" }));
     await waitFor(() => expect(backendMock.openPublicWebsite).toHaveBeenCalledWith("https://bkuw-test-12345678.test-dictionary.workers.dev"));
+  });
+
+  it("offers an explicit offline choice and restores the existing publication", async () => {
+    backendMock.getPublishState.mockResolvedValue(deployed);
+    render(<PublishDialog open snapshot={snapshot} onOpenChange={vi.fn()} onFlush={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke website" }));
+    expect(screen.getByText(/existing version and deployment URLs may still work/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm revoke" }));
+    await waitFor(() => expect(backendMock.revokePublishSite).toHaveBeenCalledWith("suspend"));
+    expect(await screen.findByText("Official URL offline")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update website" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Restore website" }));
+    await waitFor(() => expect(backendMock.resumePublishSite).toHaveBeenCalled());
+    expect(await screen.findByText("Online")).toBeInTheDocument();
+  });
+
+  it("confirms both Cloudflare resources before complete deletion", async () => {
+    backendMock.getPublishState.mockResolvedValue(deployed);
+    render(<PublishDialog open snapshot={snapshot} onOpenChange={vi.fn()} onFlush={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke website" }));
+    fireEvent.click(screen.getByLabelText("Permanently delete the Cloudflare website and media"));
+    expect(screen.getByText(/Worker bkuw-test-12345678 and R2 bucket bkuw-test-12345678-media/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm revoke" }));
+    await waitFor(() => expect(backendMock.revokePublishSite).toHaveBeenCalledWith("delete"));
+    expect(await screen.findByText("Cloudflare website and media deleted.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Revoke website" })).not.toBeInTheDocument();
+  });
+
+  it("keeps a suspended website out of the update flow and offers deletion", async () => {
+    backendMock.getPublishState.mockResolvedValue({ ...deployed, deployment: { ...deployed.deployment!, lifecycleStatus: "suspended" } });
+    render(<PublishDialog open snapshot={snapshot} onOpenChange={vi.fn()} onFlush={vi.fn()} />);
+    expect(await screen.findByText("Official URL offline")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Next" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Delete website" }));
+    expect(screen.getByLabelText("Permanently delete the Cloudflare website and media")).toBeChecked();
   });
 
   it("requires the novice account checklist before continuing", async () => {

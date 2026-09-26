@@ -3,7 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -23,7 +23,8 @@ use unicode_normalization::UnicodeNormalization;
 use crate::{
     domain::{
         CloudflareConnectionStatus, PublishDeploymentState, PublishIssue, PublishIssueSeverity,
-        PublishPreview, PublishProgress, PublishResult, PublishSettingsV1, WritingSystem,
+        PublishLifecycleStatus, PublishPreview, PublishProgress, PublishResult, PublishSettingsV1,
+        WritingSystem,
     },
     error::{AppError, AppResult},
     export::ExportSnapshot,
@@ -62,9 +63,26 @@ pub struct PublishRuntime {
     persisted_accounts: Mutex<BTreeSet<String>>,
     active_account: Mutex<Option<String>>,
     cancel: AtomicBool,
+    operation_active: Arc<AtomicBool>,
+}
+
+pub struct PublishOperationGuard(Arc<AtomicBool>);
+
+impl Drop for PublishOperationGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl PublishRuntime {
+    pub fn begin_operation(&self) -> AppResult<PublishOperationGuard> {
+        self.operation_active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| {
+                AppError::new("publish_busy", "Another website operation is in progress.")
+            })?;
+        Ok(PublishOperationGuard(Arc::clone(&self.operation_active)))
+    }
     pub fn remember_token(&self, account_id: &str, token: &str) -> bool {
         if let Ok(mut values) = self.session_tokens.lock() {
             values.insert(account_id.to_owned(), token.to_owned());
@@ -576,6 +594,7 @@ pub fn publish(
         corpus_sha256: prepared.corpus_sha256,
         last_published_at: now.clone(),
         cleanup_pending,
+        lifecycle_status: PublishLifecycleStatus::Active,
     };
     emit(progress, "complete", 1, 1, uploaded_bytes, total_bytes);
     Ok((
@@ -619,6 +638,202 @@ pub fn retry_cleanup_for_snapshot(
         .map(|value| value.key)
         .collect::<BTreeSet<_>>();
     retry_cleanup(runtime, deployment, &desired)
+}
+
+pub fn preflight_suspend(
+    runtime: &PublishRuntime,
+    deployment: &PublishDeploymentState,
+    project_id: &str,
+) -> AppResult<()> {
+    let token = runtime.token(&deployment.account_id)?;
+    let client = CloudflareClient::new(&deployment.account_id, &token)?;
+    if !client.ensure_worker_available(&deployment.worker_name, project_id)? {
+        return Err(AppError::new(
+            "publish_worker_missing",
+            "The published Worker no longer exists.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn suspend(
+    runtime: &PublishRuntime,
+    deployment: &PublishDeploymentState,
+    project_id: &str,
+) -> AppResult<()> {
+    let token = runtime.token(&deployment.account_id)?;
+    let client = CloudflareClient::new(&deployment.account_id, &token)?;
+    if !client.ensure_worker_available(&deployment.worker_name, project_id)? {
+        return Err(AppError::new(
+            "publish_worker_missing",
+            "The published Worker no longer exists.",
+        ));
+    }
+    client.set_worker_subdomain(&deployment.worker_name, false)?;
+    let route = client.get_worker_subdomain(&deployment.worker_name)?;
+    if route.enabled || route.previews_enabled {
+        return Err(AppError::new(
+            "publish_route_check",
+            "The website route did not turn off.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn preflight_resume(
+    runtime: &PublishRuntime,
+    deployment: &PublishDeploymentState,
+    project_id: &str,
+) -> AppResult<()> {
+    preflight_suspend(runtime, deployment, project_id)?;
+    let token = runtime.token(&deployment.account_id)?;
+    let client = CloudflareClient::new(&deployment.account_id, &token)?;
+    if !client.verify_bucket_owned(&deployment.bucket_name, project_id)? {
+        return Err(AppError::new(
+            "publish_bucket_owned",
+            "The published R2 bucket no longer exists.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn resume(
+    runtime: &PublishRuntime,
+    deployment: &PublishDeploymentState,
+    project_id: &str,
+) -> AppResult<()> {
+    let token = runtime.token(&deployment.account_id)?;
+    let client = CloudflareClient::new(&deployment.account_id, &token)?;
+    if !client.ensure_worker_available(&deployment.worker_name, project_id)?
+        || !client.verify_bucket_owned(&deployment.bucket_name, project_id)?
+    {
+        return Err(AppError::new(
+            "publish_resource_missing",
+            "A published Cloudflare resource is missing.",
+        ));
+    }
+    resume_with_client(&client, deployment)
+}
+
+fn resume_with_client(
+    client: &CloudflareClient<'_>,
+    deployment: &PublishDeploymentState,
+) -> AppResult<()> {
+    client.set_worker_subdomain(&deployment.worker_name, true)?;
+    let result = (|| {
+        let route = client.get_worker_subdomain(&deployment.worker_name)?;
+        if !route.enabled || route.previews_enabled {
+            return Err(AppError::new(
+                "publish_route_check",
+                "The website route did not turn on correctly.",
+            ));
+        }
+        client.health_check(&deployment.public_url, None, &deployment.corpus_sha256)
+    })();
+    if result.is_err() {
+        let _ = client.set_worker_subdomain(&deployment.worker_name, false);
+    }
+    result
+}
+
+pub fn preflight_delete(
+    runtime: &PublishRuntime,
+    deployment: &PublishDeploymentState,
+    project_id: &str,
+    retry: bool,
+) -> AppResult<()> {
+    let token = runtime.token(&deployment.account_id)?;
+    let client = CloudflareClient::new(&deployment.account_id, &token)?;
+    preflight_delete_with_client(&client, deployment, project_id, retry)
+}
+
+fn preflight_delete_with_client(
+    client: &CloudflareClient<'_>,
+    deployment: &PublishDeploymentState,
+    project_id: &str,
+    retry: bool,
+) -> AppResult<()> {
+    let worker_exists = client.ensure_worker_available(&deployment.worker_name, project_id)?;
+    let bucket_exists = client.verify_bucket_owned(&deployment.bucket_name, project_id)?;
+    if !retry && (!worker_exists || !bucket_exists) {
+        return Err(AppError::new(
+            "publish_resource_missing",
+            "A published Cloudflare resource is missing.",
+        ));
+    }
+    if bucket_exists {
+        validate_managed_objects(&client.list_objects(&deployment.bucket_name, "")?)?;
+    }
+    Ok(())
+}
+
+pub fn delete_publication(
+    runtime: &PublishRuntime,
+    deployment: &PublishDeploymentState,
+    project_id: &str,
+) -> AppResult<()> {
+    let token = runtime.token(&deployment.account_id)?;
+    let client = CloudflareClient::new(&deployment.account_id, &token)?;
+    delete_publication_with_client(&client, deployment, project_id)
+}
+
+fn delete_publication_with_client(
+    client: &CloudflareClient<'_>,
+    deployment: &PublishDeploymentState,
+    project_id: &str,
+) -> AppResult<()> {
+    if client.ensure_worker_available(&deployment.worker_name, project_id)? {
+        client.set_worker_subdomain(&deployment.worker_name, false)?;
+        client.delete_worker(&deployment.worker_name)?;
+    }
+    if client.verify_bucket_owned(&deployment.bucket_name, project_id)? {
+        let objects = client.list_objects(&deployment.bucket_name, "")?;
+        validate_managed_objects(&objects)?;
+        for key in objects
+            .keys()
+            .filter(|key| key.as_str() != ".bkuw/owner.json")
+        {
+            client.delete_object(&deployment.bucket_name, key)?;
+        }
+        if objects.contains_key(".bkuw/owner.json") {
+            client.delete_object(&deployment.bucket_name, ".bkuw/owner.json")?;
+        }
+        client.delete_bucket(&deployment.bucket_name)?;
+    }
+    if client.ensure_worker_available(&deployment.worker_name, project_id)?
+        || client.bucket_exists(&deployment.bucket_name)?
+    {
+        return Err(AppError::new(
+            "publish_delete_check",
+            "Cloudflare still has a published resource.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_managed_objects(objects: &BTreeMap<String, u64>) -> AppResult<()> {
+    let managed = |key: &str, prefix: &str, extension: &str| {
+        key.strip_prefix(prefix)
+            .and_then(|value| value.strip_suffix(extension))
+            .is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+    };
+    if objects.keys().all(|key| {
+        key == ".bkuw/owner.json"
+            || managed(key, "media/images/", ".png")
+            || managed(key, "media/audio/", ".webm")
+    }) {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            "publish_unknown_objects",
+            "The R2 bucket contains objects not managed by bkuw.",
+        ))
+    }
 }
 
 fn emit(
@@ -978,6 +1193,11 @@ struct Subdomain {
     subdomain: String,
 }
 #[derive(Deserialize)]
+struct WorkerSubdomain {
+    enabled: bool,
+    previews_enabled: bool,
+}
+#[derive(Deserialize)]
 struct BucketList {
     #[serde(default)]
     buckets: Vec<Bucket>,
@@ -1120,6 +1340,34 @@ impl<'a> CloudflareClient<'a> {
         Ok(self.list_buckets()?.iter().any(|value| value == name))
     }
 
+    fn verify_bucket_owned(&self, name: &str, project_id: &str) -> AppResult<bool> {
+        if !self.bucket_exists(name)? {
+            return Ok(false);
+        }
+        let response = self.send_with_retry(|| {
+            self.auth(self.client.get(self.object_url(name, ".bkuw/owner.json")))
+        })?;
+        if response.status().as_u16() == 404 {
+            return Err(AppError::new(
+                "publish_bucket_owned",
+                "The R2 bucket owner marker is missing.",
+            ));
+        }
+        let body = response
+            .error_for_status()
+            .map_err(http_error)?
+            .text()
+            .map_err(http_error)?;
+        let owner: Value = serde_json::from_str(&body).map_err(json_error)?;
+        if owner.get("projectId").and_then(Value::as_str) != Some(project_id) {
+            return Err(AppError::new(
+                "publish_bucket_owned",
+                "The R2 bucket belongs to another project.",
+            ));
+        }
+        Ok(true)
+    }
+
     fn ensure_bucket(&self, name: &str, project_id: &str) -> AppResult<()> {
         let created = !self.bucket_exists(name)?;
         if created {
@@ -1190,6 +1438,49 @@ impl<'a> CloudflareClient<'a> {
             let _: Envelope<Value> = decode(response)?;
         }
         Ok(false)
+    }
+
+    fn get_worker_subdomain(&self, worker: &str) -> AppResult<WorkerSubdomain> {
+        let response = self.send_with_retry(|| {
+            self.auth(
+                self.client
+                    .get(self.url(&format!("/workers/scripts/{worker}/subdomain"))),
+            )
+        })?;
+        decode::<WorkerSubdomain>(response)?.result.ok_or_else(|| {
+            AppError::new(
+                "cloudflare_response",
+                "Cloudflare did not return the Worker route state.",
+            )
+        })
+    }
+
+    fn set_worker_subdomain(&self, worker: &str, enabled: bool) -> AppResult<()> {
+        let url = self.url(&format!("/workers/scripts/{worker}/subdomain"));
+        let response = self.send_with_retry(|| {
+            self.auth(self.client.post(url.clone()))
+                .json(&json!({"enabled":enabled,"previews_enabled":false}))
+        })?;
+        let _: Envelope<WorkerSubdomain> = decode(response)?;
+        Ok(())
+    }
+
+    fn delete_worker(&self, worker: &str) -> AppResult<()> {
+        let url = self.url(&format!("/workers/scripts/{worker}"));
+        let response = self.send_with_retry(|| self.auth(self.client.delete(url.clone())))?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            let _: Envelope<Value> = decode(response)?;
+            Ok(())
+        }
+    }
+
+    fn delete_bucket(&self, bucket: &str) -> AppResult<()> {
+        let url = self.url(&format!("/r2/buckets/{bucket}"));
+        let response = self.send_with_retry(|| self.auth(self.client.delete(url.clone())))?;
+        let _ = decode_value(response)?;
+        Ok(())
     }
 
     fn create_owned_worker(&self, name: &str, project_id: &str) -> AppResult<()> {
@@ -1268,9 +1559,19 @@ impl<'a> CloudflareClient<'a> {
             let envelope: Envelope<Vec<ObjectInfo>> =
                 serde_json::from_value(value.clone()).map_err(json_error)?;
             for item in envelope.result.unwrap_or_default() {
-                if let (Some(key), Some(size)) = (item.key, item.size) {
-                    output.insert(key, size);
-                }
+                let key = item.key.ok_or_else(|| {
+                    AppError::new(
+                        "cloudflare_response",
+                        "Cloudflare returned an object without a key.",
+                    )
+                })?;
+                let size = item.size.ok_or_else(|| {
+                    AppError::new(
+                        "cloudflare_response",
+                        "Cloudflare returned an object without its size.",
+                    )
+                })?;
+                output.insert(key, size);
             }
             let info: ResultInfo =
                 serde_json::from_value(value.get("result_info").cloned().unwrap_or_default())
@@ -1280,7 +1581,10 @@ impl<'a> CloudflareClient<'a> {
             }
             cursor = info.cursor;
             if cursor.is_none() {
-                break;
+                return Err(AppError::new(
+                    "cloudflare_response",
+                    "Cloudflare truncated the object list without a cursor.",
+                ));
             }
         }
         Ok(output)
@@ -1726,6 +2030,52 @@ mod tests {
         (format!("http://{address}"), captured, handle)
     }
 
+    fn capture_requests(
+        responses: Vec<String>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let server_capture = Arc::clone(&captured);
+        let handle = thread::spawn(move || {
+            for response in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 8192];
+                let size = stream.read(&mut request).unwrap();
+                server_capture
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&request[..size]).into_owned());
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (format!("http://{address}"), captured, handle)
+    }
+
+    fn test_deployment() -> PublishDeploymentState {
+        PublishDeploymentState {
+            version: 1,
+            account_id: "0123456789abcdef0123456789abcdef".into(),
+            worker_name: "worker".into(),
+            bucket_name: "worker-media".into(),
+            workers_subdomain: "example".into(),
+            public_url: "https://worker.example.workers.dev".into(),
+            worker_version_id: None,
+            corpus_sha256: "a".repeat(64),
+            last_published_at: "2026-09-21T00:00:00Z".into(),
+            cleanup_pending: false,
+            lifecycle_status: PublishLifecycleStatus::Active,
+        }
+    }
+
+    fn success(result: &str) -> String {
+        response(
+            "200 OK",
+            &format!("{{\"success\":true,\"result\":{result}}}"),
+            "",
+        )
+    }
+
     #[test]
     fn resource_names_are_stable_and_valid() {
         assert_eq!(
@@ -1806,6 +2156,229 @@ mod tests {
             "publish_worker_owned"
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn taking_website_offline_disables_production_and_preview_urls() {
+        let (root, requests, server) = capture_requests(vec![
+            success(r#"{"enabled":false,"previews_enabled":false}"#),
+            success(r#"{"enabled":false,"previews_enabled":false}"#),
+        ]);
+        let client = CloudflareClient::new_with_root("account", "token", root).unwrap();
+        client.set_worker_subdomain("worker", false).unwrap();
+        let route = client.get_worker_subdomain("worker").unwrap();
+        assert!(!route.enabled && !route.previews_enabled);
+        server.join().unwrap();
+        let requests = requests.lock().unwrap();
+        assert!(requests[0].starts_with("POST /accounts/account/workers/scripts/worker/subdomain"));
+        assert!(requests[0].contains("\"enabled\":false"));
+        assert!(requests[0].contains("\"previews_enabled\":false"));
+        assert!(requests[1].starts_with("GET /accounts/account/workers/scripts/worker/subdomain"));
+    }
+
+    #[test]
+    fn restoring_website_enables_only_production_url_and_checks_saved_corpus() {
+        let (root, requests, server) = capture_requests(vec![
+            success(r#"{"enabled":true,"previews_enabled":false}"#),
+            success(r#"{"enabled":true,"previews_enabled":false}"#),
+            response("200 OK", "home", ""),
+            response("200 OK", "corpus", ""),
+        ]);
+        let client = CloudflareClient::new_with_root("account", "token", root.clone()).unwrap();
+        let mut deployment = test_deployment();
+        deployment.public_url = root;
+        deployment.corpus_sha256 = hex_sha256(b"corpus");
+        resume_with_client(&client, &deployment).unwrap();
+        server.join().unwrap();
+        let requests = requests.lock().unwrap();
+        assert!(requests[0].contains("\"enabled\":true"));
+        assert!(requests[0].contains("\"previews_enabled\":false"));
+        assert!(requests[3].starts_with("GET /data/corpus.json?"));
+    }
+
+    #[test]
+    fn deletion_rejects_unowned_resources_and_unknown_bucket_objects_before_writes() {
+        let deployment = test_deployment();
+        let (root, requests, server) = capture_requests(vec![success(
+            r#"{"annotations":{"workers/tag":"bkuw:another"}}"#,
+        )]);
+        let client = CloudflareClient::new_with_root("account", "token", root).unwrap();
+        assert_eq!(
+            preflight_delete_with_client(&client, &deployment, "project", false)
+                .unwrap_err()
+                .code,
+            "publish_worker_owned"
+        );
+        server.join().unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 1);
+
+        let (root, requests, server) = capture_requests(vec![
+            success(r#"{"annotations":{"workers/tag":"bkuw:project"}}"#),
+            success(r#"{"buckets":[{"name":"worker-media"}]}"#),
+            response("200 OK", r#"{"projectId":"project"}"#, ""),
+            success(r#"[{"key":"manual-notes.txt","size":4}]"#),
+        ]);
+        let client = CloudflareClient::new_with_root("account", "token", root).unwrap();
+        assert_eq!(
+            preflight_delete_with_client(&client, &deployment, "project", false)
+                .unwrap_err()
+                .code,
+            "publish_unknown_objects"
+        );
+        server.join().unwrap();
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|request| !request.starts_with("DELETE "))
+        );
+    }
+
+    #[test]
+    fn incomplete_remote_object_listing_is_rejected() {
+        let (root, _, server) = capture_requests(vec![success(r#"[{"key":"unlisted-size"}]"#)]);
+        let client = CloudflareClient::new_with_root("account", "token", root).unwrap();
+        assert_eq!(
+            client.list_objects("bucket", "").unwrap_err().code,
+            "cloudflare_response"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn complete_deletion_removes_worker_then_media_marker_and_bucket() {
+        let deployment = test_deployment();
+        let objects = success(&format!(
+            r#"[{{"key":".bkuw/owner.json","size":40}},{{"key":"media/images/{}.png","size":4}}]"#,
+            "a".repeat(64)
+        ));
+        let buckets = success(r#"{"buckets":[{"name":"worker-media"}]}"#);
+        let owned = success(r#"{"annotations":{"workers/tag":"bkuw:project"}}"#);
+        let marker = response("200 OK", r#"{"projectId":"project"}"#, "");
+        let missing_worker = response("404 Not Found", r#"{"success":false,"errors":[]}"#, "");
+        let (root, requests, server) = capture_requests(vec![
+            owned.clone(),
+            buckets.clone(),
+            marker.clone(),
+            objects.clone(),
+            owned,
+            success(r#"{"enabled":false,"previews_enabled":false}"#),
+            success("{}"),
+            buckets,
+            marker,
+            objects,
+            success("{}"),
+            success("{}"),
+            success("{}"),
+            missing_worker,
+            success(r#"{"buckets":[]}"#),
+        ]);
+        let client = CloudflareClient::new_with_root("account", "token", root).unwrap();
+        preflight_delete_with_client(&client, &deployment, "project", false).unwrap();
+        delete_publication_with_client(&client, &deployment, "project").unwrap();
+        server.join().unwrap();
+        let requests = requests.lock().unwrap();
+        let writes = requests
+            .iter()
+            .filter_map(|request| {
+                let first = request.lines().next()?;
+                (first.starts_with("POST ") || first.starts_with("DELETE "))
+                    .then_some(first.to_owned())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(writes.len(), 5);
+        assert!(writes[0].contains("/subdomain"));
+        assert!(writes[1].starts_with("DELETE /accounts/account/workers/scripts/worker "));
+        assert!(writes[2].contains("/objects/media/images/"));
+        assert!(writes[3].contains("/objects/.bkuw/owner.json"));
+        assert!(writes[4].starts_with("DELETE /accounts/account/r2/buckets/worker-media "));
+    }
+
+    #[test]
+    fn deletion_retry_accepts_resources_already_removed() {
+        let deployment = test_deployment();
+        let (root, requests, server) = capture_requests(vec![
+            response("404 Not Found", r#"{"success":false,"errors":[]}"#, ""),
+            success(r#"{"buckets":[]}"#),
+            response("404 Not Found", r#"{"success":false,"errors":[]}"#, ""),
+            success(r#"{"buckets":[]}"#),
+            response("404 Not Found", r#"{"success":false,"errors":[]}"#, ""),
+            success(r#"{"buckets":[]}"#),
+        ]);
+        let client = CloudflareClient::new_with_root("account", "token", root).unwrap();
+        preflight_delete_with_client(&client, &deployment, "project", true).unwrap();
+        delete_publication_with_client(&client, &deployment, "project").unwrap();
+        server.join().unwrap();
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|request| !request.starts_with("DELETE "))
+        );
+    }
+
+    #[test]
+    fn deletion_retry_finishes_after_worker_removed_and_media_delete_failed() {
+        let deployment = test_deployment();
+        let objects = success(&format!(
+            r#"[{{"key":".bkuw/owner.json","size":40}},{{"key":"media/audio/{}.webm","size":4}}]"#,
+            "b".repeat(64)
+        ));
+        let buckets = success(r#"{"buckets":[{"name":"worker-media"}]}"#);
+        let marker = response("200 OK", r#"{"projectId":"project"}"#, "");
+        let missing_worker = response("404 Not Found", r#"{"success":false,"errors":[]}"#, "");
+        let (root, requests, server) = capture_requests(vec![
+            success(r#"{"annotations":{"workers/tag":"bkuw:project"}}"#),
+            success(r#"{"enabled":false,"previews_enabled":false}"#),
+            success("{}"),
+            buckets.clone(),
+            marker.clone(),
+            objects.clone(),
+            response("403 Forbidden", r#"{"success":false,"errors":[]}"#, ""),
+            missing_worker.clone(),
+            buckets.clone(),
+            marker.clone(),
+            objects.clone(),
+            missing_worker.clone(),
+            buckets,
+            marker,
+            objects,
+            success("{}"),
+            success("{}"),
+            success("{}"),
+            missing_worker,
+            success(r#"{"buckets":[]}"#),
+        ]);
+        let client = CloudflareClient::new_with_root("account", "token", root).unwrap();
+        assert_eq!(
+            delete_publication_with_client(&client, &deployment, "project")
+                .unwrap_err()
+                .code,
+            "cloudflare_permission"
+        );
+        preflight_delete_with_client(&client, &deployment, "project", true).unwrap();
+        delete_publication_with_client(&client, &deployment, "project").unwrap();
+        server.join().unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request
+                    .starts_with("DELETE /accounts/account/workers/scripts/worker "))
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.contains(
+                    "DELETE /accounts/account/r2/buckets/worker-media/objects/media/audio/"
+                ))
+                .count(),
+            2
+        );
     }
 
     #[test]
