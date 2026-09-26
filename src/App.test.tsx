@@ -150,7 +150,7 @@ describe("App keyboard and delete workflow", () => {
     await waitFor(() => expect(backendMock.restoreEntry).toHaveBeenCalledWith(entry.id));
 
     fireEvent.click(screen.getByRole("button", { name: "Close project" }));
-    await screen.findByRole("heading", { name: "Your fieldwork helper" });
+    await screen.findByRole("heading", { name: "Create or open a project" });
     expect(backendMock.closeProject).toHaveBeenCalled();
   });
 
@@ -158,7 +158,7 @@ describe("App keyboard and delete workflow", () => {
     render(<App />);
 
     expect(screen.getByRole("img", { name: "bkuw" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Your fieldwork helper" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Create or open a project" })).toBeInTheDocument();
     expect(screen.queryByText("Create a project for a language or open an existing .bkuw folder.")).not.toBeInTheDocument();
   });
 
@@ -172,7 +172,7 @@ describe("App keyboard and delete workflow", () => {
     await waitFor(() => expect(backendMock.openLatestRelease).toHaveBeenCalledOnce());
 
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-    expect(await screen.findByText("bkuw is up to date.")).toBeInTheDocument();
+    expect(await screen.findByText("No newer version is available.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Go to download" })).not.toBeInTheDocument();
   });
 
@@ -193,14 +193,14 @@ describe("App keyboard and delete workflow", () => {
     backendMock.checkLatestRelease.mockRejectedValueOnce(new CommandError("update_check_failed", "offline"));
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
-    expect(await screen.findByText("Could not check GitHub Releases. Check your connection and try again.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not check for a new version on GitHub. Try again later.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create project" })).toBeEnabled();
   });
 
   it("keeps font preparation out of onboarding and opens it from the header icon", async () => {
     render(<App />);
 
-    expect(screen.getByRole("heading", { name: "Your fieldwork helper" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Create or open a project" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Portable fonts ready" }));
     expect(await screen.findByRole("heading", { name: "Prepare portable fonts" })).toBeInTheDocument();
   });
@@ -299,7 +299,7 @@ describe("App keyboard and delete workflow", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Arrange manual order" }));
     const sortDialog = await screen.findByRole("dialog", { name: "Arrange entries and headings" });
     expect(within(sortDialog).getByText("ngayan")).toBeInTheDocument();
-    expect(within(sortDialog).getByText(/No manual layout has been saved yet/)).toBeInTheDocument();
+    expect(within(sortDialog).getByText(/No manual order has been saved yet/)).toBeInTheDocument();
     fireEvent.click(within(sortDialog).getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(backendMock.saveManualSortLayout).toHaveBeenCalledWith({

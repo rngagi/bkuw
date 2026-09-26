@@ -97,6 +97,6 @@ describe("AudioEditor", () => {
     await screen.findByText("語音.wav");
     fireEvent.click(screen.getByRole("button", { name: "播放 語音.wav" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("無法播放");
-    expect(screen.getByRole("button", { name: "添加音檔" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "新增音檔" })).toBeEnabled();
   });
 });

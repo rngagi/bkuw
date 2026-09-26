@@ -112,7 +112,7 @@ describe("AudioRecorder", () => {
     getUserMedia.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
     render(<AudioRecorder {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "錄音" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("麥克風存取遭拒");
+    expect(await screen.findByRole("alert")).toHaveTextContent("無法使用麥克風");
     expect(isMicrophoneBusy()).toBe(false);
     expect(backendMock.saveAudioRecording).not.toHaveBeenCalled();
   });

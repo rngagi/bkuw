@@ -186,7 +186,7 @@ export function PublishDialog({ open, snapshot, onOpenChange, onFlush, onDeploym
           {!state?.connection.credentialPersisted && <p className="warning-banner">{t("publish.sessionCredential")}</p>}
           <div className="publish-form-grid">
             <label className="field"><span>{t("publish.siteTitle")}</span><input required value={settings.title} onChange={(event) => patch({ title: event.target.value })} /></label>
-            <label className="field"><span>{t("publish.locale")}</span><select value={settings.locale} onChange={(event) => patch({ locale: event.target.value as "zh-TW" | "en" })}><option value="zh-TW">繁體中文（台灣）</option><option value="en">English</option></select></label>
+            <label className="field"><span>{t("publish.locale")}</span><select value={settings.locale} onChange={(event) => patch({ locale: event.target.value as "zh-TW" | "en" })}><option value="zh-TW">{t("locale.zhTW")}</option><option value="en">{t("locale.en")}</option></select></label>
             <label className="field full"><span>{t("publish.metaDescription")}</span><input value={settings.description ?? ""} onChange={(event) => patch({ description: event.target.value || null })} /></label>
             <label className="field full"><span>{t("publish.infoMarkdown")}</span><textarea rows={5} value={settings.infoMarkdown ?? ""} onChange={(event) => patch({ infoMarkdown: event.target.value || null })} /><small>{t("publish.infoHelp")}</small></label>
           </div>

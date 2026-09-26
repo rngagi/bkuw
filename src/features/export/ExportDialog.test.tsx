@@ -248,7 +248,7 @@ describe("ExportDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download and retry" }));
     await waitFor(() => expect(backendMock.installFontPack).toHaveBeenCalledWith("tex-gyre-termes"));
     await waitFor(() => expect(backendMock.previewExport).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText("0 blocking errors · 0 warnings")).toBeInTheDocument();
+    expect(await screen.findByText("0 issues to fix · 0 warnings")).toBeInTheDocument();
   });
 
   it("shows Charis SIL as fixed for phonemic and phonetic writing systems", async () => {
