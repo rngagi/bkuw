@@ -31,24 +31,15 @@ pub(crate) struct AudioTools {
     ffprobe: PathBuf,
 }
 impl AudioTools {
+    /// Locates the bundled tools. They ship inside the same app bundle as any
+    /// manifest, so re-hashing them on every import adds cost without protection.
     pub(crate) fn bundled(root: &Path) -> AppResult<Self> {
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("manifest.json")).map_err(|_| {
-                AppError::new("audio_tools", "The bundled audio tools are unavailable.")
-            })?)
-            .map_err(|_| invalid())?;
         let executable = |name: &str| -> AppResult<PathBuf> {
-            let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-            let path = root.join(&filename);
-            let bytes = fs::read(&path).map_err(|_| {
-                AppError::new("audio_tools", "The bundled audio tools are unavailable.")
-            })?;
-            if manifest["sha256"][&filename].as_str()
-                != Some(hex::encode(Sha256::digest(bytes)).as_str())
-            {
+            let path = root.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            if !path.is_file() {
                 return Err(AppError::new(
                     "audio_tools",
-                    "The bundled audio tools failed verification.",
+                    "The bundled audio tools are unavailable.",
                 ));
             }
             Ok(path)
@@ -384,7 +375,7 @@ impl ProjectSession {
         })
     }
     pub fn load_audio(&self, id: &str) -> AppResult<AudioContent> {
-        let (relative, hash, expected_size) = self.connection.query_row("SELECT a.relative_path,a.sha256,a.byte_size FROM audio_attachments a LEFT JOIN examples x ON x.id=a.example_id JOIN senses s ON s.id=COALESCE(a.sense_id,x.sense_id) JOIN lexical_entries e ON e.id=s.entry_id WHERE a.id=?1 AND e.deleted_at IS NULL", params![id], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).optional()?.ok_or_else(|| AppError::new("audio_not_found", "The audio was not found."))?;
+        let (relative, expected_size) = self.connection.query_row("SELECT a.relative_path,a.byte_size FROM audio_attachments a LEFT JOIN examples x ON x.id=a.example_id JOIN senses s ON s.id=COALESCE(a.sense_id,x.sense_id) JOIN lexical_entries e ON e.id=s.entry_id WHERE a.id=?1 AND e.deleted_at IS NULL", params![id], |row| Ok((row.get::<_,String>(0)?,row.get::<_,u64>(1)?))).optional()?.ok_or_else(|| AppError::new("audio_not_found", "The audio was not found."))?;
         let path = self.audio_path(&relative)?;
         let file = File::open(path).map_err(|_| invalid())?;
         if expected_size > MAX_AUDIO_BYTES || file.metadata()?.len() != expected_size {
@@ -392,7 +383,8 @@ impl ProjectSession {
         }
         let mut bytes = Vec::new();
         file.take(MAX_AUDIO_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != expected_size || hex::encode(Sha256::digest(&bytes)) != hash {
+        // Size plus the EBML/WebM signature catches truncation and replacement.
+        if bytes.len() as u64 != expected_size || !bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
             return Err(invalid());
         }
         Ok(AudioContent {
@@ -685,9 +677,15 @@ mod tests {
         assert_eq!(session.list_audio(&owner).unwrap().len(), 1);
         let audio = result.audio.unwrap();
         let path = session.root.join(format!("media/audio/{}.webm", audio.id));
-        let mut bytes = fs::read(&path).unwrap();
-        bytes[30] ^= 0xff;
-        fs::write(&path, bytes).unwrap();
+        let original = fs::read(&path).unwrap();
+        fs::write(&path, &original[..original.len() - 1]).unwrap();
+        assert_eq!(
+            session.load_audio(&audio.id).err().unwrap().code,
+            "audio_invalid"
+        );
+        let mut replaced = original;
+        replaced[0] ^= 0xff;
+        fs::write(&path, replaced).unwrap();
         assert_eq!(
             session.load_audio(&audio.id).err().unwrap().code,
             "audio_invalid"

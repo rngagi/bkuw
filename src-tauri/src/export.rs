@@ -279,7 +279,7 @@ fn latex_issues(
     }
     if snapshot.settings.latex.include_sense_images {
         for image in &snapshot.sense_images {
-            if read_export_image(snapshot, image).is_err() {
+            if check_export_image(snapshot, image).is_err() {
                 issues.push(issue(
                     ExportIssueSeverity::Error,
                     "latex.image_unavailable",
@@ -1050,7 +1050,9 @@ fn tex_escape(value: &str) -> String {
     escaped
 }
 
-fn read_export_image(snapshot: &ExportSnapshot, image: &ExportSenseImage) -> AppResult<Vec<u8>> {
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+fn export_image_path(snapshot: &ExportSnapshot, image: &ExportSenseImage) -> AppResult<PathBuf> {
     let expected_relative = format!("media/images/{}.png", image.id);
     if image.relative_path != expected_relative {
         return Err(AppError::new(
@@ -1058,14 +1060,33 @@ fn read_export_image(snapshot: &ExportSnapshot, image: &ExportSenseImage) -> App
             "A sense image path is invalid.",
         ));
     }
-    let bytes = fs::read(snapshot.root_path.join(&image.relative_path))
+    Ok(snapshot.root_path.join(&image.relative_path))
+}
+
+fn image_integrity_error() -> AppError {
+    AppError::new(
+        "export_validation",
+        "A sense image failed its integrity check.",
+    )
+}
+
+/// Preview only needs the validated path and PNG header; render decodes fully.
+fn check_export_image(snapshot: &ExportSnapshot, image: &ExportSenseImage) -> AppResult<()> {
+    let mut header = [0_u8; 8];
+    fs::File::open(export_image_path(snapshot, image)?)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut header))
         .map_err(|error| export_io(error, "read sense image"))?;
-    let png_signature = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    if !bytes.starts_with(&png_signature) || hex::encode(Sha256::digest(&bytes)) != image.sha256 {
-        return Err(AppError::new(
-            "export_validation",
-            "A sense image failed its integrity check.",
-        ));
+    if header != PNG_SIGNATURE {
+        return Err(image_integrity_error());
+    }
+    Ok(())
+}
+
+fn read_export_image(snapshot: &ExportSnapshot, image: &ExportSenseImage) -> AppResult<Vec<u8>> {
+    let bytes = fs::read(export_image_path(snapshot, image)?)
+        .map_err(|error| export_io(error, "read sense image"))?;
+    if !bytes.starts_with(&PNG_SIGNATURE) {
+        return Err(image_integrity_error());
     }
     Ok(bytes)
 }

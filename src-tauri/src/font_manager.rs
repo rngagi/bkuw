@@ -111,7 +111,13 @@ impl Downloader for HttpDownloader {
 struct InstalledManifest {
     id: String,
     version: String,
+    /// Catalog SHA-256 of each file, verified once when the pack is installed.
     files: BTreeMap<String, String>,
+    /// Byte size of each activated file. Status checks compare sizes instead of
+    /// re-hashing every installed font; manifests without sizes are hashed once
+    /// and upgraded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    sizes: BTreeMap<String, u64>,
 }
 
 #[derive(Clone)]
@@ -174,10 +180,12 @@ impl FontManager {
                 font_error("font_filesystem", "create font staging directory", error)
             })?;
         let mut installed = BTreeMap::new();
+        let mut sizes = BTreeMap::new();
 
         match pack.source {
             PackSource::Archive { url, sha256 } => {
                 let archive = self.downloader.download(url, Some(progress))?;
+                // The pinned archive digest fixes every member's bytes.
                 verify_hash(&archive, sha256)?;
                 let mut archive = ZipArchive::new(Cursor::new(archive))
                     .map_err(|error| font_error("font_integrity", "open font archive", error))?;
@@ -195,9 +203,9 @@ impl FontManager {
                     member.read_to_end(&mut bytes).map_err(|error| {
                         font_error("font_integrity", "extract font archive member", error)
                     })?;
-                    verify_hash(&bytes, file.sha256)?;
                     write_staged(staging.path(), file.output, &bytes)?;
-                    installed.insert(file.output.to_owned(), hash(&bytes));
+                    installed.insert(file.output.to_owned(), file.sha256.to_owned());
+                    sizes.insert(file.output.to_owned(), bytes.len() as u64);
                 }
             }
             PackSource::Files => {
@@ -208,7 +216,8 @@ impl FontManager {
                     let bytes = self.downloader.download(url, Some(progress))?;
                     verify_hash(&bytes, file.sha256)?;
                     write_staged(staging.path(), file.output, &bytes)?;
-                    installed.insert(file.output.to_owned(), hash(&bytes));
+                    installed.insert(file.output.to_owned(), file.sha256.to_owned());
+                    sizes.insert(file.output.to_owned(), bytes.len() as u64);
                 }
             }
         }
@@ -217,6 +226,7 @@ impl FontManager {
             id: pack.id.into(),
             version: pack.version.into(),
             files: installed,
+            sizes,
         };
         fs::write(
             staging.path().join("manifest.json"),
@@ -283,10 +293,12 @@ impl FontManager {
             let directory = manager.root.join(pack.id);
             fs::create_dir_all(&directory).expect("test pack directory");
             let mut files = BTreeMap::new();
+            let mut sizes = BTreeMap::new();
             for file in pack.files {
                 let bytes = format!("test font fixture: {}/{}", pack.id, file.output).into_bytes();
                 fs::write(directory.join(file.output), &bytes).expect("test font file");
                 files.insert(file.output.to_owned(), hash(&bytes));
+                sizes.insert(file.output.to_owned(), bytes.len() as u64);
             }
             fs::write(
                 directory.join("manifest.json"),
@@ -294,6 +306,7 @@ impl FontManager {
                     id: pack.id.into(),
                     version: pack.version.into(),
                     files,
+                    sizes,
                 })
                 .expect("test manifest"),
             )
@@ -307,37 +320,21 @@ impl FontManager {
         if !directory.exists() {
             return pack_status(pack, FontPackState::Missing, 0);
         }
-        let verified = self.verify_installed(pack);
-        let bytes = if verified {
-            pack.files
-                .iter()
-                .filter_map(|file| fs::metadata(directory.join(file.output)).ok())
-                .map(|metadata| metadata.len())
-                .sum()
-        } else {
-            0
-        };
-        pack_status(
-            pack,
-            if verified {
-                FontPackState::Installed
-            } else {
-                FontPackState::Invalid
-            },
-            bytes,
-        )
+        match self.verify_installed(pack) {
+            Some(bytes) => pack_status(pack, FontPackState::Installed, bytes),
+            None => pack_status(pack, FontPackState::Invalid, 0),
+        }
     }
 
-    fn verify_installed(&self, pack: &Pack) -> bool {
+    /// Returns the installed byte count when the pack matches the catalog.
+    fn verify_installed(&self, pack: &Pack) -> Option<u64> {
         let directory = self.root.join(pack.id);
-        let manifest = fs::read(directory.join("manifest.json"))
+        let manifest_path = directory.join("manifest.json");
+        let mut manifest = fs::read(&manifest_path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<InstalledManifest>(&bytes).ok());
-        let Some(manifest) = manifest else {
-            return false;
-        };
+            .and_then(|bytes| serde_json::from_slice::<InstalledManifest>(&bytes).ok())?;
         if manifest.id != pack.id || manifest.version != pack.version {
-            return false;
+            return None;
         }
         let expected = pack
             .files
@@ -351,21 +348,47 @@ impl FontManager {
             .collect::<BTreeSet<_>>()
             != expected
         {
-            return false;
+            return None;
         }
-        pack.files.iter().all(|file| {
-            let Some(manifest_hash) = manifest.files.get(file.output) else {
-                return false;
-            };
-            let expected_hash = match self.verification {
-                VerificationMode::Catalog => file.sha256,
-                #[cfg(test)]
-                VerificationMode::TestManifest => manifest_hash,
-            };
-            manifest_hash == expected_hash
-                && fs::read(directory.join(file.output))
-                    .is_ok_and(|bytes| hash(&bytes) == expected_hash)
-        })
+        let matches_catalog = pack.files.iter().all(|file| match self.verification {
+            VerificationMode::Catalog => manifest
+                .files
+                .get(file.output)
+                .is_some_and(|manifest_hash| manifest_hash == file.sha256),
+            #[cfg(test)]
+            VerificationMode::TestManifest => true,
+        });
+        if !matches_catalog {
+            return None;
+        }
+
+        if manifest.sizes.is_empty() {
+            // Manifests written before size tracking: hash once, then record sizes.
+            let mut sizes = BTreeMap::new();
+            for file in pack.files {
+                let bytes = fs::read(directory.join(file.output)).ok()?;
+                if manifest.files.get(file.output) != Some(&hash(&bytes)) {
+                    return None;
+                }
+                sizes.insert(file.output.to_owned(), bytes.len() as u64);
+            }
+            manifest.sizes = sizes;
+            if let Ok(encoded) = serde_json::to_vec_pretty(&manifest) {
+                let _ = fs::write(&manifest_path, encoded);
+            }
+            return Some(manifest.sizes.values().sum());
+        }
+
+        let mut total = 0;
+        for file in pack.files {
+            let expected_size = *manifest.sizes.get(file.output)?;
+            let metadata = fs::metadata(directory.join(file.output)).ok()?;
+            if !metadata.is_file() || metadata.len() != expected_size {
+                return None;
+            }
+            total += expected_size;
+        }
+        Some(total)
     }
 }
 
@@ -874,6 +897,50 @@ mod tests {
         let manager = FontManager::seeded_for_tests(directory.path().into(), &[TERMES_PACK_ID]);
         let pack = directory.path().join(TERMES_PACK_ID);
         fs::write(pack.join("texgyretermes-regular.otf"), b"corrupted").expect("corrupt");
+        assert_eq!(
+            manager.status_for(TERMES_PACK_ID).expect("status").state,
+            FontPackState::Invalid
+        );
+    }
+
+    fn strip_manifest_sizes(pack: &Path) {
+        let manifest_path = pack.join("manifest.json");
+        let mut manifest: InstalledManifest =
+            serde_json::from_slice(&fs::read(&manifest_path).expect("manifest")).expect("json");
+        manifest.sizes.clear();
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec(&manifest).expect("encode"),
+        )
+        .expect("write");
+    }
+
+    #[test]
+    fn a_legacy_manifest_is_hashed_once_and_upgraded_with_sizes() {
+        let directory = tempdir().expect("temp directory");
+        let manager = FontManager::seeded_for_tests(directory.path().into(), &[TERMES_PACK_ID]);
+        let pack = directory.path().join(TERMES_PACK_ID);
+        strip_manifest_sizes(&pack);
+
+        let status = manager.status_for(TERMES_PACK_ID).expect("status");
+        assert_eq!(status.state, FontPackState::Installed);
+        assert!(status.installed_bytes > 0);
+        let upgraded: InstalledManifest =
+            serde_json::from_slice(&fs::read(pack.join("manifest.json")).expect("manifest"))
+                .expect("json");
+        assert_eq!(upgraded.sizes.len(), TERMES_FILES.len());
+    }
+
+    #[test]
+    fn a_legacy_manifest_with_altered_content_is_invalid() {
+        let directory = tempdir().expect("temp directory");
+        let manager = FontManager::seeded_for_tests(directory.path().into(), &[TERMES_PACK_ID]);
+        let pack = directory.path().join(TERMES_PACK_ID);
+        strip_manifest_sizes(&pack);
+        let file = pack.join("LICENSE.txt");
+        let mut bytes = fs::read(&file).expect("license");
+        bytes[0] ^= 0xff;
+        fs::write(&file, bytes).expect("same-size change");
         assert_eq!(
             manager.status_for(TERMES_PACK_ID).expect("status").state,
             FontPackState::Invalid

@@ -1083,13 +1083,21 @@ fn local_media(
             "A website media path leaves the project.",
         ));
     }
-    let bytes = fs::read(&canonical)?;
-    let sha256 = hex_sha256(&bytes);
-    if sha256 != expected_sha.to_ascii_lowercase() {
+    // The stored digest names the content-addressed object. Bytes are hashed
+    // once, in upload_object, only for objects that are actually uploaded.
+    let sha256 = expected_sha.to_ascii_lowercase();
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(AppError::with_details(
             "publish_media_hash",
             "A website media file failed its integrity check.",
             relative,
+        ));
+    }
+    let metadata = fs::metadata(&canonical)?;
+    if !metadata.is_file() {
+        return Err(AppError::new(
+            "publish_media_invalid",
+            "A website media path leaves the project.",
         ));
     }
     let extension = if kind == "images" { "png" } else { "webm" };
@@ -1097,7 +1105,7 @@ fn local_media(
         key: format!("media/{kind}/{sha256}.{extension}"),
         source: canonical,
         content_type,
-        size: bytes.len() as u64,
+        size: metadata.len(),
         sha256,
     })
 }

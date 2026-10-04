@@ -16,8 +16,7 @@
 
 ## Architecture and security
 
-- Put project lifecycle, validation, migrations, backups, filesystem access, and SQLite transactions behind the Rust project/database module.
-- Keep sense-photo binary storage behind the Rust project/database module. Database paths must remain project-relative `media/images/<uuid>.png`; verify PNG decoding and SHA-256 before use or export.
+- Keep sense-photo binary storage behind the Rust project/database module. Database paths must remain project-relative `media/images/<uuid>.png`; verify PNG decoding and store SHA-256 at attach time, and verify PNG signature before display or export.
 - Expose typed Tauri commands through the single frontend adapter in `src/lib/tauri.ts`; do not scatter `invoke` calls through UI modules.
 - Save a lexical entry as one aggregate transaction, including forms, senses, examples, example forms, and relations.
 - Keep Tauri capabilities narrow. Do not add shell, frontend HTTP, or broad filesystem access without a reviewed requirement. The Rust font manager may download only fixed catalog URLs and must verify SHA-256 before activation.

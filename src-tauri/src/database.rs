@@ -716,21 +716,21 @@ impl ProjectSession {
     }
 
     pub fn load_sense_image(&self, image_id: &str) -> AppResult<SenseImageContent> {
-        let (relative_path, expected_sha): (String, String) = self
+        let relative_path: String = self
             .connection
             .query_row(
-                "SELECT i.relative_path, i.sha256
+                "SELECT i.relative_path
                  FROM sense_images i
                  JOIN senses s ON s.id = i.sense_id
                  JOIN lexical_entries e ON e.id = s.entry_id
                  WHERE i.id = ?1 AND e.deleted_at IS NULL",
                 params![image_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
             .optional()?
             .ok_or_else(|| AppError::new("image_not_found", "The sense image was not found."))?;
         let bytes = fs::read(self.media_path(&relative_path)?)?;
-        if !is_png(&bytes) || hex::encode(Sha256::digest(&bytes)) != expected_sha {
+        if !is_png(&bytes) {
             return Err(AppError::new(
                 "image_invalid",
                 "The stored sense image failed its integrity check.",

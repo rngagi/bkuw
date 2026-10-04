@@ -28,11 +28,10 @@ fetch ffmpeg-8.0.1.tar.xz https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz 05ee0b
 fetch opus-1.6.1.tar.gz https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
 if [ ! -d "$BUILD/opus-1.6.1" ]; then tar -xf "$SOURCES/opus-1.6.1.tar.gz" -C "$BUILD"; fi
 if [ ! -d "$BUILD/ffmpeg-8.0.1" ]; then tar -xf "$SOURCES/ffmpeg-8.0.1.tar.xz" -C "$BUILD"; fi
-JOBS=4
+JOBS=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
 if [ "$TARGET" = aarch64-apple-darwin ]; then
   export CC="${CC:-clang}"
   export MACOSX_DEPLOYMENT_TARGET=11.0
-  JOBS=$(sysctl -n hw.logicalcpu)
 fi
 cd "$BUILD/opus-1.6.1"
 if [ -f Makefile ]; then make clean; fi
@@ -67,10 +66,6 @@ cat > "$OUTPUT/manifest.json" <<MANIFEST
   "target": "$TARGET",
   "ffmpeg": "8.0.1",
   "opus": "1.6.1",
-  "recipeSha256": "$(sha256 "$OUTPUT/sources/prepare.sh")",
-  "sha256": {
-    "ffmpeg$SUFFIX": "$(sha256 "$OUTPUT/ffmpeg$SUFFIX")",
-    "ffprobe$SUFFIX": "$(sha256 "$OUTPUT/ffprobe$SUFFIX")"
-  }
+  "recipeSha256": "$(sha256 "$OUTPUT/sources/prepare.sh")"
 }
 MANIFEST
