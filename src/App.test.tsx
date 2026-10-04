@@ -157,7 +157,12 @@ describe("App keyboard and delete workflow", () => {
   it("shows the fieldwork helper start screen with the bkuw wordmark", () => {
     render(<App />);
 
-    expect(screen.getByRole("img", { name: "bkuw" })).toBeInTheDocument();
+    const wordmark = screen.getByRole("img", { name: "bkuw" });
+    expect(wordmark).toBeInTheDocument();
+    // One uninterrupted text node lets the font shape cursive connections.
+    expect(wordmark.firstElementChild?.childNodes).toHaveLength(1);
+    expect(wordmark.firstElementChild?.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+    expect(wordmark.firstElementChild?.textContent).toBe("bkuw");
     expect(screen.getByRole("heading", { name: "Create or open a project" })).toBeInTheDocument();
     expect(screen.queryByText("Create a project for a language or open an existing .bkuw folder.")).not.toBeInTheDocument();
   });

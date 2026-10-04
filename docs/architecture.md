@@ -183,6 +183,8 @@ Font manager 是另一個 deep module。固定 catalog 包含 TeX Gyre Termes、
 
 App mount 後只在背景列出一次六套字型狀態，不作為 startup gate，也不延後 ProjectStart 的 wordmark 動畫或 project onboarding。語言選單旁的固定圖示是字型管理入口；缺少或 invalid 時顯示狀態點，setup page 只由使用者開啟。Batch install command 逐 pack 重用 verified completion、以 typed Tauri channel 回報 downloading bytes、verifying、installed／failed；失敗後 UI 才開放當次離線繼續，不保存「已完成」旗標。Hant `Auto` 與 zh-TW analysis font resolver 指向既有 `chiron-sung-hk` pack；upstream catalog identity 不改名。
 
+Startup wordmark 使用單一文字節點排版完整 `bkuw`，保留 Pacifico contextual shaping；CSS 對整個字套用 clip-path 揭露，不拆成獨立字母區塊，也不加入字距。Reduced motion 時直接顯示完整字樣。
+
 TeX Gyre Termes 是所有 LaTeX/PDF export 的 mandatory base pack，缺少或 invalid 時 preview 產生 fatal blocking issue。分析語言與每個 writing system 依 profile/script 決定其他必要 packs；phonemic／phonetic 類型不接受 preset override，固定解析為 Charis SIL。需要的字型檔與相應 license 都放進 `fonts/<pack-id>/`，LaTeX folder 與 Overleaf ZIP 因此不依賴 OS font registry。
 
 Entry list 的 read model 由 database 一次載入 forms，再以固定的一個 bulk query 載入 ordered sense summaries。每個 summary 保存自己的 POS 與 gloss，禁止先各自彙整後再嘗試配對。Pronunciation form 依 phonetic 優先、phonemic 次之選出，連同 writing-system ID 回傳；React 使用該系統的 `/…/`／`[…]` 顯示規則，並在它也是 secondary 時抑制重複行。

@@ -81,16 +81,12 @@ textarea { min-height: 72px; resize: vertical; }
 .start-header strong, .project-title strong { color: var(--primary); font-size: 19px; letter-spacing: .02em; }
 .start-content { margin: auto; width: min(720px, calc(100% - 40px)); padding: 40px 0 56px; text-align: center; }
 .start-content h1 { font-size: 30px; line-height: 1.2; margin: 22px 0 0; }
-.brand-mark { margin: 0 auto; display: inline-flex; align-items: baseline; justify-content: center; min-height: 128px; padding-top: 16px; color: var(--primary); font-family: "Pacifico", cursive; font-size: clamp(80px, 10vw, 112px); font-weight: 400; letter-spacing: .015em; line-height: 1; animation: start-content-rise 620ms cubic-bezier(.22, .75, .28, 1) both; }
-.brand-letter { display: inline-block; opacity: 0; clip-path: inset(-.3em 100% -.2em -.15em); animation: brand-letter-write 460ms cubic-bezier(.22, .75, .28, 1) forwards; animation-delay: calc(var(--letter-index) * 230ms); }
-.brand-letter[data-letter-index="0"] { --letter-index: 0; }
-.brand-letter[data-letter-index="1"] { --letter-index: 1; }
-.brand-letter[data-letter-index="2"] { --letter-index: 2; }
-.brand-letter[data-letter-index="3"] { --letter-index: 3; }
-@keyframes brand-letter-write {
-  0% { opacity: 0; clip-path: inset(-.3em 100% -.2em -.15em); transform: translateX(-.12em) rotate(-3deg); }
-  35% { opacity: 1; }
-  100% { opacity: 1; clip-path: inset(-.3em -.15em -.2em -.15em); transform: translateX(0) rotate(0); }
+.brand-mark { margin: 0 auto; display: inline-flex; align-items: baseline; justify-content: center; min-height: 128px; padding-top: 16px; color: var(--primary); font-family: "Pacifico", cursive; font-size: clamp(80px, 10vw, 112px); font-weight: 400; letter-spacing: normal; line-height: 1; animation: start-content-rise 620ms cubic-bezier(.22, .75, .28, 1) both; }
+/* Keep the whole word in one shaping run so cursive joins survive in WebKit. */
+.brand-word { display: inline-block; clip-path: inset(-.3em 100% -.2em -.15em); animation: brand-word-write 1150ms cubic-bezier(.22, .75, .28, 1) both; }
+@keyframes brand-word-write {
+  from { clip-path: inset(-.3em 100% -.2em -.15em); }
+  to { clip-path: inset(-.3em -.15em -.2em -.15em); }
 }
 .start-reveal { animation: start-content-rise 520ms cubic-bezier(.22, .75, .28, 1) both; }
 .start-title-reveal { animation-delay: 90ms; }
@@ -100,7 +96,7 @@ textarea { min-height: 72px; resize: vertical; }
   to { opacity: 1; transform: translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .brand-mark, .brand-letter, .start-reveal { animation: none; opacity: 1; clip-path: none; transform: none; }
+  .brand-mark, .brand-word, .start-reveal { animation: none; opacity: 1; clip-path: none; transform: none; }
 }
 .start-actions, .header-actions, .project-title, .row-actions, .inline-field, .dialog-actions { display: flex; align-items: center; gap: 8px; }
 .start-actions { justify-content: center; margin-top: 28px; }

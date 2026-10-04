@@ -4,6 +4,8 @@
 
 ## 尚待人工驗收
 
+- [ ] Windows x64：回歸驗收改為整字排版後的 bkuw 連筆與揭露動畫；兩平台確認 reduced-motion 下直接顯示。macOS 一般模式已由使用者確認正常。
+
 - [ ] Windows x64 與 macOS Apple Silicon：完整 LaTeX 官方安裝精靈、安裝後離線編譯及 Overleaf 匯入含繁中、IPA、圖片的 ZIP。
 - [ ] Windows x64：安裝包內音訊工具、各來源格式匯入、播放、拖曳與麥克風錄音。
 - [ ] macOS：真實麥克風錄製、試聽與儲存，並用實際詞彙確認音質。

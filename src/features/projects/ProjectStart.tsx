@@ -86,7 +86,7 @@ export function ProjectStart({ fontStatus, onManageFonts, onProject, onError, on
       {updateBanner}
       <section className="start-content" aria-labelledby="start-title">
         <div className="brand-mark" role="img" aria-label="bkuw">
-          {Array.from("bkuw").map((letter, index) => <span className="brand-letter" data-letter-index={index} key={`${letter}-${index}`}>{letter}</span>)}
+          <span className="brand-word">bkuw</span>
         </div>
         {brandAnimationDone && <>
           <h1 className="start-reveal start-title-reveal" id="start-title">{t("start.title")}</h1>

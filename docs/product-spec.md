@@ -114,7 +114,7 @@ Project 自動排序可選擇以 writing system 或語意類別分組。Writing-
 - 使用 shadcn/ui 慣例、Radix primitives、Tailwind CSS、Lucide icons。
 - 使用 system UI font；lexical forms 可依 writing system 選擇字型。
 - primary accent 從 muted dark red `#b32b2b` 起始，僅作 semantic token。
-- 禁止 gradients、glassmorphism、oversized cards、decorative shadows 與無必要動畫。唯一動畫例外是啟動畫面的 bkuw 字樣：使用隨附的 Pacifico 字型，尊重 `prefers-reduced-motion`，且不等待字型背景檢查才顯示專案入口。
+- 禁止 gradients、glassmorphism、oversized cards、decorative shadows 與無必要動畫。唯一動畫例外是啟動畫面的 bkuw 字樣：使用隨附的 Pacifico 字型，整個字連續排版並由左往右揭露，維持跨平台連筆，尊重 `prefers-reduced-motion`，且不等待字型背景檢查才顯示專案入口。
 - 不以紅色作為狀態的唯一線索；所有互動需具備 keyboard focus 與 accessible label。
 
 ## 發佈公開辭典網站
