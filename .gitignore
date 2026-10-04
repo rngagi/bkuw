@@ -27,3 +27,9 @@ dist-ssr
 /prototype/publish-site/
 src-tauri/resources/audio/*
 !src-tauri/resources/audio/README.txt
+
+# Local dependency cache and desktop build leftovers
+/.pnpm-store/
+/desktop-dist/
+/backend/target/
+/backend/resources/audio/
