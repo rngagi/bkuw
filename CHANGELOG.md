@@ -1,6 +1,6 @@
 # bkuw 變更紀錄
 
-本文件記錄各版本的程式變更。公開日期與安裝包以 [GitHub Releases](https://github.com/rngagi/bkuw/releases) 為準；現行行為見[產品規格](docs/product-spec.md)，指定版本的測試結果見[驗證報告](docs/reports/README.md)。歷史條目中的 MP3 儲存與舊發布流程只描述當時實作。
+本文件記錄各版本的程式變更。公開日期與安裝包以 [GitHub Releases](https://github.com/rngagi/bkuw/releases) 為準；現行行為見[產品規格](docs/product-spec.md)，指定版本的測試結果見[驗證報告](docs/reports/1.0.0-validation.md)。歷史條目中的 MP3 儲存與舊發布流程只描述當時實作。
 
 ## 1.0.0
 

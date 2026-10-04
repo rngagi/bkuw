@@ -34,4 +34,4 @@ form,gloss_zh,word_root,example,example_translation_zh,ipa,part_of_speech,gloss_
 
 「從 CSV 建立專案」在標題恰好符合上述九欄順序時辨識 `rngagi-corpus-v0.3` 並預填：`form`→primary form、`gloss_zh`→sense gloss、`word_root`→unlinked roots、`example`→primary example form、`example_translation_zh`→translation、`ipa`→IPA entry form、`part_of_speech`→POS、`gloss_en`→sense definition、`notes`→structured notes parser。`notes` 的 stable labels `entry_notes`、`sense_definition`、`semantic_domain`、`example_notes` 會還原；未知行附加到 sense definition。匯入前仍須在預覽頁確認 mapping。
 
-Rust tests 逐 byte 驗證 header、CRLF、quoting 與 stable labels，CSV import tests 另驗證 profile detection 與 notes 還原。兩個 repositories 之間沒有自動 contract test；rngagi-corpus template 或版本改變時，必須人工重核九欄、更新 golden fixture，再執行完整 CSV tests。帶日期的核對結果保存在[版本驗證報告](reports/README.md)。
+Rust tests 逐 byte 驗證 header、CRLF、quoting 與 stable labels，CSV import tests 另驗證 profile detection 與 notes 還原。兩個 repositories 之間沒有自動 contract test；rngagi-corpus template 或版本改變時，必須人工重核九欄、更新 golden fixture，再執行完整 CSV tests。帶日期的核對結果保存在[版本驗證報告](reports/1.0.0-validation.md)。

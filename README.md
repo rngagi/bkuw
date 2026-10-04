@@ -17,7 +17,7 @@
 2. 開啟 bkuw，建立新專案、從 CSV 建立專案，或開啟既有 `.bkuw` 目錄。
 3. 設定主要書寫系統後開始新增詞條。有效變更會自動儲存，也可按 `Ctrl/Cmd+S` 立即儲存。
 
-操作、附件、排序、備份與網站發佈流程見[使用指南](docs/user-guide.md)。PDF、Overleaf 與字型準備見[匯出指南](docs/export-guide.md)。
+操作、附件、排序、備份、匯出（含 PDF／Overleaf／字型準備）與網站發佈流程見[使用指南](docs/user-guide.md)。
 
 ## 專案與備份
 
@@ -35,7 +35,10 @@ MyLanguage.bkuw/
 
 ## 開發
 
-需要 Node.js 24 LTS、pnpm 11、Rust stable 及對應平台的 Tauri 建置工具。
+- Node.js 24 LTS；pnpm 版本由 [`package.json`](package.json) 的 `packageManager` 鎖定。
+- Rust stable。
+- macOS Apple Silicon：Xcode Command Line Tools、make。
+- Windows x64：MSVC Build Tools、WebView2，以及 MSYS2 MINGW64（gcc、make、pkgconf、curl、tar、xz）。
 
 ```bash
 pnpm install
@@ -43,7 +46,20 @@ pnpm audio:prepare
 pnpm tauri dev
 ```
 
-完整環境、驗證命令與目錄說明見[開發指南](docs/development.md)。版本與安裝包只依[發布流程](docs/distribution.md)準備。
+`pnpm audio:prepare` 依 [`scripts/audio/prepare.sh`](scripts/audio/prepare.sh) 下載、驗證並建置固定版本的 FFmpeg／Opus。Windows 預設從 `C:/msys64` 尋找 MSYS2，其他位置使用 `BKUW_MSYS2_LOCATION`。
+
+### 驗證
+
+```bash
+pnpm check
+pnpm test
+pnpm test:rust
+pnpm test:e2e:build
+pnpm test:e2e
+pnpm tauri build --no-bundle
+```
+
+版本與安裝包只依[發布流程](docs/distribution.md)準備。架構與程式碼入口見[架構文件](docs/architecture.md)。
 
 ## 文件
 

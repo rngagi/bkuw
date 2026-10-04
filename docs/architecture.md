@@ -210,6 +210,16 @@ src/
 
 React Hook Form 管理 entry aggregate draft，Zod 負責 frontend validation。`App.tsx` 的 React state 管理 active project/selection；目前不引入 Zustand 或 TanStack Query。列表只 virtualize DOM，不引入 server paging。
 
+### 程式碼入口
+
+- [`src/lib/tauri.ts`](../src/lib/tauri.ts)：React 唯一的 typed Tauri adapter。
+- [`src/types/domain.ts`](../src/types/domain.ts)：frontend DTO 與 Zod schema。
+- [`src-tauri/src/database.rs`](../src-tauri/src/database.rs)：project lifecycle、SQLite 與 aggregate transaction。
+- [`src-tauri/src/domain.rs`](../src-tauri/src/domain.rs)：共享 DTO；包含 `ExportSettingsV1`、`EntrySortSettingsV2` 與 `PublishSettingsV1`。
+- [`src-tauri/src/export.rs`](../src-tauri/src/export.rs)：CSV、LaTeX、ZIP、PDF snapshot 與 renderer。
+- [`src-tauri/src/publish.rs`](../src-tauri/src/publish.rs)：Cloudflare client、publication snapshot、R2、Static Assets 與網站產生。
+- [`src-tauri/templates/`](../src-tauri/templates)：LaTeX 與公開網站的 tracked 產生範本。
+
 ## 網站發佈架構
 
 Rust `publish` 是 Cloudflare 發佈的單一 deep module。公開 Tauri seam 包含 state、connect／disconnect、settings、preview、publish、cancel、cleanup retry、revoke 與 resume；React 經 `src/lib/tauri.ts` 的 Zod DTO 呼叫，不持有 Token、不讀 project media，也不直接發 HTTP。`PublishRuntime` 將 Token 保存至平台 credential store，失敗才使用 process-memory fallback，並集中管理 active account、cancellation flag 與單次網站操作 guard。
