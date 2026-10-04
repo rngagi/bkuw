@@ -2,6 +2,22 @@
 
 本文件記錄各版本的程式變更。公開日期與安裝包以 [GitHub Releases](https://github.com/rngagi/bkuw/releases) 為準；現行行為見[產品規格](docs/product-spec.md)，指定版本的測試結果見[驗證報告](docs/reports/1.0.0-validation.md)。歷史條目中的 MP3 儲存與舊發布流程只描述當時實作。
 
+## 1.1.0
+
+### 中文
+
+- 加入新版本通知與 GitHub 下載入口。
+- 已發佈的 corpus 網站可暫時下線、重新上線，或完整刪除 Worker 與媒體資源。
+- 減少媒體讀取與字型狀態檢查的重複雜湊，保留下載來源及網站實際上傳前的 SHA-256 驗證；舊字型 manifest 會在首次檢查時升級。
+- 精簡桌面介面文字、Rust 建置輸出、音訊工具建置與發布 checksum 流程，並整併開發及匯出指南。
+
+### English
+
+- Added new-version notifications and a GitHub download link.
+- Published corpus websites can be taken offline, restored, or fully deleted together with their Worker and media resources.
+- Reduced repeated hashing when reading media and checking font status, while retaining SHA-256 validation for downloaded sources and media uploads; legacy font manifests are upgraded on their first check.
+- Simplified desktop interface copy, Rust build outputs, audio-tool builds, and release checksum generation, and consolidated the development and export guides.
+
 ## 1.0.0
 
 ### 中文
