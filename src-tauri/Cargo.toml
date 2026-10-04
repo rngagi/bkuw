@@ -12,7 +12,8 @@ edition = "2024"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "bkuw_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only: staticlib/cdylib outputs are needed only for mobile targets.
+crate-type = ["rlib"]
 
 [features]
 e2e = ["dep:tauri-plugin-wdio", "dep:tauri-plugin-wdio-webdriver"]
@@ -37,7 +38,6 @@ rusqlite = { version = "0.37", features = ["backup", "bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "multipart", "rustls", "system-proxy"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 sha2 = "0.10"
-thiserror = "2"
 unicode-segmentation = "1.12"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
@@ -49,11 +49,17 @@ tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
 tempfile = "3"
 
-[dev-dependencies]
-
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
+
+# Dev and test builds keep line tables for bkuw backtraces but skip full
+# debuginfo for dependencies, which shortens compile/link time and target size.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
