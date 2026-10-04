@@ -233,7 +233,7 @@ jobs:
           github-token: ${{ github.token }}
           repository: ${{ github.repository }}
           run-id: ${{ needs.plan-release.outputs.artifact_run_id }}
-      - name: Collect installers and generate checksums
+      - name: Collect installers
         env:
           VERSION: ${{ needs.plan-release.outputs.version }}
         shell: bash
@@ -245,8 +245,6 @@ jobs:
           test "$(find release-files -maxdepth 1 -type f -name '*.exe' | wc -l)" -eq 1
           test -f "release-files/bkuw_${VERSION}_aarch64.dmg"
           test -f "release-files/bkuw_${VERSION}_x64-setup.exe"
-          cd release-files
-          sha256sum -- "bkuw_${VERSION}_aarch64.dmg" "bkuw_${VERSION}_x64-setup.exe" > SHA256SUMS.txt
       - name: Create or update draft release
         env:
           GH_TOKEN: ${{ github.token }}

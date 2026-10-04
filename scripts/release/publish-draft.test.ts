@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -19,10 +19,6 @@ async function releaseFixture() {
   await mkdir(assetsDirectory);
   await writeFile(join(assetsDirectory, "bkuw_0.4.3_aarch64.dmg"), "dmg");
   await writeFile(join(assetsDirectory, "bkuw_0.4.3_x64-setup.exe"), "exe");
-  await writeFile(
-    join(assetsDirectory, "SHA256SUMS.txt"),
-    `${checksum("dmg")}  bkuw_0.4.3_aarch64.dmg\n${checksum("exe")}  bkuw_0.4.3_x64-setup.exe\n`,
-  );
   const notesFile = join(root, "notes.md");
   await writeFile(notesFile, "## Downloads\n");
   return { repo: "rngagi/bkuw", tag: "v0.4.3", sha, assetsDirectory, notesFile };
@@ -135,12 +131,26 @@ describe("publish draft module", () => {
     await expect(publishDraft(input, { runGh })).rejects.toThrow("already published");
   });
 
-  it("rejects incomplete or corrupted assets before calling GitHub", async () => {
+  it("writes SHA256SUMS.txt for exactly the two installers and uploads it", async () => {
     const input = await releaseFixture();
-    await writeFile(join(input.assetsDirectory, "bkuw_0.4.3_x64-setup.exe"), "changed");
+    await writeFile(join(input.assetsDirectory, "SHA256SUMS.txt"), "stale\n");
+    const assets = await validateReleaseAssets(input.assetsDirectory, "0.4.3");
+    expect(assets.map((asset) => asset.split(/[\\/]/).pop())).toEqual([
+      "bkuw_0.4.3_aarch64.dmg",
+      "bkuw_0.4.3_x64-setup.exe",
+      "SHA256SUMS.txt",
+    ]);
+    await expect(readFile(join(input.assetsDirectory, "SHA256SUMS.txt"), "utf8")).resolves.toBe(
+      `${checksum("dmg")}  bkuw_0.4.3_aarch64.dmg\n${checksum("exe")}  bkuw_0.4.3_x64-setup.exe\n`,
+    );
+  });
+
+  it("rejects an incomplete installer set before calling GitHub", async () => {
+    const input = await releaseFixture();
+    await rm(join(input.assetsDirectory, "bkuw_0.4.3_x64-setup.exe"));
     const runGh = vi.fn();
 
-    await expect(publishDraft(input, { runGh })).rejects.toThrow("SHA-256 mismatch");
+    await expect(publishDraft(input, { runGh })).rejects.toThrow("Release assets must be exactly");
     expect(runGh).not.toHaveBeenCalled();
   });
 

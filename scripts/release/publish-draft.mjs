@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -24,47 +25,32 @@ function assertSuccessful(result, description) {
 }
 
 async function sha256(filename) {
-  return createHash("sha256").update(await readFile(filename)).digest("hex");
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(filename)) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
 }
 
+const CHECKSUMS = "SHA256SUMS.txt";
+
+/** Validates the installer set and writes the user-facing SHA256SUMS.txt once. */
 export async function validateReleaseAssets(assetsDirectory, version) {
-  const expectedNames = [
-    `bkuw_${version}_aarch64.dmg`,
-    `bkuw_${version}_x64-setup.exe`,
-    "SHA256SUMS.txt",
-  ];
-  const actualNames = (await readdir(assetsDirectory)).sort();
-  if (JSON.stringify(actualNames) !== JSON.stringify([...expectedNames].sort())) {
+  const installers = [`bkuw_${version}_aarch64.dmg`, `bkuw_${version}_x64-setup.exe`];
+  const actualNames = (await readdir(assetsDirectory)).filter((name) => name !== CHECKSUMS).sort();
+  if (JSON.stringify(actualNames) !== JSON.stringify([...installers].sort())) {
     throw new Error(
-      `Release assets must be exactly ${expectedNames.join(", ")}; found ${actualNames.join(", ") || "none"}`,
+      `Release assets must be exactly ${installers.join(", ")}; found ${actualNames.join(", ") || "none"}`,
     );
   }
 
-  const checksumContents = await readFile(resolve(assetsDirectory, "SHA256SUMS.txt"), "utf8");
-  const checksumEntries = new Map(
-    checksumContents
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => {
-        const match = line.match(/^([a-f0-9]{64})\s+\*?(.+)$/);
-        if (!match) {
-          throw new Error(`Invalid SHA256SUMS.txt line: ${line}`);
-        }
-        return [match[2], match[1]];
-      }),
-  );
-  for (const name of expectedNames.slice(0, 2)) {
-    const actual = await sha256(resolve(assetsDirectory, name));
-    if (checksumEntries.get(name) !== actual) {
-      throw new Error(`SHA-256 mismatch for ${name}`);
-    }
+  const lines = [];
+  for (const name of installers) {
+    lines.push(`${await sha256(resolve(assetsDirectory, name))}  ${name}`);
   }
-  if (checksumEntries.size !== 2) {
-    throw new Error("SHA256SUMS.txt must contain exactly the DMG and EXE checksums");
-  }
+  await writeFile(resolve(assetsDirectory, CHECKSUMS), `${lines.join("\n")}\n`);
 
-  return expectedNames.map((name) => resolve(assetsDirectory, name));
+  return [...installers, CHECKSUMS].map((name) => resolve(assetsDirectory, name));
 }
 
 async function resolveTagCommit(repo, tag, runGh) {

@@ -21,7 +21,7 @@ version commit 的 `main` CI 成功後，`.github/workflows/release.yml` 自動�
 2. 讀取 exact CI commit 的一致版本，和該 commit 的第一個 parent 比較；只有四個 canonical versions 在這個 commit 同步遞增且對應 tag 尚不存在時才繼續。若 push 的最末 commit 只是 workflow／文件修正而未升版，planner 不會回溯尋找較早的 version commit，也不會打包。
 3. 在 release workflow 的 macOS Apple Silicon runner 建置 `.app`／`.dmg`，並在 Windows x64 runner 建置 NSIS installer。
 4. 僅在這次 release run 上傳 `bkuw-macos-apple-silicon` 與 `bkuw-windows-x64` 暫存 artifacts，保存 7 天供失敗恢復。
-5. Final job 收集一個 `.dmg` 與一個 `.exe`、產生並重驗 `SHA256SUMS.txt`；兩個平台都成功後，才建立以 exact commit 為 target、含三個 assets 與 categorized changelog 的 Draft GitHub Release。Draft 階段尚未 materialize Git tag，人工 Publish 時 GitHub 才建立 tag。
+5. Final job 收集一個 `.dmg` 與一個 `.exe`；`publish-draft` 產生 `SHA256SUMS.txt` 並驗證檔案清單；兩個平台都成功後，才建立以 exact commit 為 target、含三個 assets 與 categorized changelog 的 Draft GitHub Release。Draft 階段尚未 materialize Git tag，人工 Publish 時 GitHub 才建立 tag。
 6. Draft 經人工確認 assets 與說明後才發布；來源不可信、CI 失敗、build 失敗、版本不一致或 checksum 錯誤都不會建立 Release。
 
 一般 CI jobs 不取得發布權限；只有 release final job 取得 `contents: write`。發布順序為「逐功能完成驗證並 commit → `release:prepare` → push version commit 到 `main` → GitHub 自動建立 Draft → 人工 Publish」。Release 不重跑整套 tests，只利用 Rust cache 執行平台 packaging。這個流程不會自動簽章。
