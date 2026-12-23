@@ -17,7 +17,6 @@ const { backendMock } = vi.hoisted(() => ({
     chooseCsvDestination: vi.fn(),
     chooseFolder: vi.fn(),
     openOverleaf: vi.fn(),
-    openOverleafCompilerHelp: vi.fn(),
     listFontPacks: vi.fn(),
     installFontPack: vi.fn(),
   },

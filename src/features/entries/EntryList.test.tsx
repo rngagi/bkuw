@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
 import type { EntrySummary, WritingSystem } from "../../types/domain";
@@ -51,5 +51,18 @@ describe("EntryList", () => {
     expect(summaries[0]).toHaveTextContent("名詞父親");
     expect(summaries[1]).toHaveTextContent("動詞稱作父親…等 3 個義項");
     expect(item).not.toHaveTextContent("敬稱");
+  });
+
+  it("navigates entries with ArrowDown and ArrowUp keys", () => {
+    const second: EntrySummary = { ...entry, id: "entry-2", primaryForm: "baba", pronunciationForm: "baba" };
+    const onSelect = vi.fn();
+    render(<EntryList entries={[entry, second]} writingSystems={writingSystems} selectedId="entry-1" hasQuery={false} onSelect={onSelect} />);
+
+    const list = screen.getByRole("button", { name: /^ata/ }).closest(".entry-list") as HTMLElement;
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(onSelect).toHaveBeenLastCalledWith("entry-2");
+
+    fireEvent.keyDown(list, { key: "ArrowUp" });
+    expect(onSelect).toHaveBeenLastCalledWith("entry-1");
   });
 });

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { claimPlayback, isMicrophoneBusy, recordingBase64, releasePlayback, startCapture, subscribeMicrophone } from "../../lib/audioCapture";
 import { backend, CommandError } from "../../lib/tauri";
+import { formatDuration } from "../../lib/utils";
 import type { AudioMutation, AudioOwner, LexicalEntry } from "../../types/domain";
 
 interface Props {
@@ -93,7 +94,7 @@ export function AudioRecorder({ entryId, owner, disabled, onFlush, onSaved }: Pr
     <audio ref={player} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onError={() => { setPlaying(false); setError("audio.playFailed"); }} />
     {phase === "idle" && <Button type="button" size="small" disabled={disabled || microphoneBusy} onClick={() => void begin()}><Mic size={14} />{t("audio.record")}</Button>}
     {(phase === "requesting" || phase === "stopping" || phase === "saving") && <span role="status">{t(`audio.${phase}`)}</span>}
-    {phase === "recording" && <><span role="status">{t("audio.recording", { time: `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, "0")}` })}</span><Button type="button" size="small" onClick={() => { setPhase("stopping"); capture.current?.stop(); }}><Square size={14} />{t("audio.stop")}</Button></>}
+    {phase === "recording" && <><span role="status">{t("audio.recording", { time: formatDuration(elapsed) })}</span><Button type="button" size="small" onClick={() => { setPhase("stopping"); capture.current?.stop(); }}><Square size={14} />{t("audio.stop")}</Button></>}
     {phase === "review" && <>
       <Button type="button" size="small" disabled={microphoneBusy} onClick={() => { const element = player.current; if (!element) return; if (playing) { element.pause(); return; } if (claimPlayback(element) !== null) void element.play().catch(() => setError("audio.playFailed")); }}>{playing ? <Pause size={14} /> : <Play size={14} />}{t(playing ? "audio.pausePreview" : "audio.preview")}</Button>
       <Button type="button" size="small" disabled={disabled} onClick={() => void save()}>{t("audio.saveRecording")}</Button>

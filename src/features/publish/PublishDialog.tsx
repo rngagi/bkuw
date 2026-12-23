@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { backend, CommandError } from "../../lib/tauri";
+import { formatBytes } from "../../lib/utils";
 import type { ProjectSnapshot, PublishLifecycleStatus, PublishPreview, PublishProgress, PublishResult, PublishSettings, PublishState } from "../../types/domain";
 
 interface Props {
@@ -14,8 +15,6 @@ interface Props {
   onDeploymentChange?(status: PublishLifecycleStatus | null): void;
 }
 
-function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
-function bytes(value: number) { return value < 1024 ? `${value} B` : value < 1024 ** 2 ? `${(value / 1024).toFixed(1)} KiB` : `${(value / 1024 ** 2).toFixed(1)} MiB`; }
 const publishPhases = ["validating", "preparing", "uploadingMedia", "uploadingAssets", "deploying", "verifying", "cleaning", "complete"] as const;
 const subdomainPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -46,7 +45,7 @@ export function PublishDialog({ open, snapshot, onOpenChange, onFlush, onDeploym
     setStep(0); setPreview(null); setProgress(null); setResult(null); setCopied(false); setError(null); setTokenReady(false); setRevokeOpen(false); setNotice(null);
     setBusy("loading");
     backend.getPublishState().then((value) => {
-      setState(value); setSettings(clone(value.settings)); setAccountId(value.connection.accountId ?? value.deployment?.accountId ?? "");
+      setState(value); setSettings(structuredClone(value.settings)); setAccountId(value.connection.accountId ?? value.deployment?.accountId ?? "");
       setSubdomain(value.connection.workersSubdomain ?? value.deployment?.workersSubdomain ?? "");
       if (value.connection.connected) { setEmailVerified(true); setR2Ready(true); }
     }).catch(showError).finally(() => setBusy(null));
@@ -255,7 +254,7 @@ export function PublishDialog({ open, snapshot, onOpenChange, onFlush, onDeploym
 
         {settings && step === 3 && preview && <section className="publish-section">
           <div className="publish-counts"><span>{t("publish.count.entries", { count: preview.entryCount })}</span><span>{t("publish.count.senses", { count: preview.senseCount })}</span><span>{t("publish.count.examples", { count: preview.exampleCount })}</span><span>{t("publish.count.images", { count: preview.imageCount })}</span><span>{t("publish.count.audio", { count: preview.audioCount })}</span></div>
-          <div className="publish-transfer"><strong>{t("publish.transferTitle")}</strong><span>{t("publish.transfer", { upload: preview.uploadMediaCount, keep: preview.unchangedMediaCount, remove: preview.deleteMediaCount, bytes: bytes(preview.uploadBytes) })}</span>{preview.publicUrl && <code>{preview.publicUrl}</code>}</div>
+          <div className="publish-transfer"><strong>{t("publish.transferTitle")}</strong><span>{t("publish.transfer", { upload: preview.uploadMediaCount, keep: preview.unchangedMediaCount, remove: preview.deleteMediaCount, bytes: formatBytes(preview.uploadBytes) })}</span>{preview.publicUrl && <code>{preview.publicUrl}</code>}</div>
           {preview.issues.length > 0 && <div className="publish-issues">{preview.issues.map((issue, index) => <p className={issue.severity} key={`${issue.code}-${index}`}>{t(issue.code, { defaultValue: issue.code })}{issue.details ? `: ${issue.details}` : ""}</p>)}</div>}
           <div className="publish-phase-panel" aria-live="polite">
             <h3>{t("publish.progressHeading")}</h3>
@@ -267,7 +266,7 @@ export function PublishDialog({ open, snapshot, onOpenChange, onFlush, onDeploym
                 {progress && index === currentPhaseIndex && progress.totalItems > 0 && <output>{progress.completedItems}/{progress.totalItems}</output>}
               </li>;
             })}</ol>
-            {progress && !result && <div className="publish-progress" role="status"><div><span>{t(`publish.phase.${progress.phase}`)}</span><span>{progress.totalBytes ? `${bytes(progress.uploadedBytes)} / ${bytes(progress.totalBytes)}` : progress.totalItems ? `${progress.completedItems}/${progress.totalItems}` : ""}</span></div><progress max={Math.max(progress.totalItems, 1)} value={progress.completedItems} /></div>}
+            {progress && !result && <div className="publish-progress" role="status"><div><span>{t(`publish.phase.${progress.phase}`)}</span><span>{progress.totalBytes ? `${formatBytes(progress.uploadedBytes)} / ${formatBytes(progress.totalBytes)}` : progress.totalItems ? `${progress.completedItems}/${progress.totalItems}` : ""}</span></div><progress max={Math.max(progress.totalItems, 1)} value={progress.completedItems} /></div>}
           </div>
           {result && <div className="publish-success"><CloudUpload size={28} /><div><strong>{t("publish.complete")}</strong><a href={result.publicUrl} onClick={(event) => { event.preventDefault(); void openPublicWebsite(result.publicUrl); }}>{result.publicUrl}</a><p>{t("publish.resultStats", { upload: result.uploadedMediaCount, keep: result.unchangedMediaCount, remove: result.deletedMediaCount })}</p>{result.cleanupPending && <p className="warning-banner">{t("publish.cleanupPending")}</p>}</div></div>}
           <div className="dialog-actions"><Button variant="ghost" disabled={busy === "publish"} onClick={() => setStep(2)}>{t("common.back")}</Button>{canCancel && <Button variant="secondary" onClick={() => void backend.cancelPublish()}>{t("common.cancel")}</Button>}{result ? <><Button variant="secondary" onClick={() => void copyPublicUrl(result.publicUrl)}><Copy size={15} />{t(copied ? "publish.copied" : "publish.copyUrl")}</Button><Button variant="primary" onClick={() => void openPublicWebsite(result.publicUrl)}><ExternalLink size={15} />{t("publish.openSite")}</Button></> : <Button variant="primary" disabled={busy !== null || blockers.length > 0 || Boolean(lifecycle && lifecycle !== "active")} onClick={() => void publish()}>{busy === "publish" ? t("publish.publishing") : state?.deployment ? t("publish.update") : t("publish.publish")}</Button>}</div>

@@ -116,9 +116,6 @@ export const backend = {
   getPublishState() {
     return call("get_publish_state", {}, publishStateSchema);
   },
-  getCloudflareTokenUrl(accountId: string) {
-    return call("get_cloudflare_token_url", { accountId }, z.string());
-  },
   async openCloudflareTokenPage(accountId: string): Promise<void> {
     const url = await call("get_cloudflare_token_url", { accountId }, z.string());
     return openUrl(url);
@@ -165,10 +162,6 @@ export const backend = {
 
   openOverleaf(): Promise<void> {
     return openUrl("https://www.overleaf.com/project");
-  },
-
-  openOverleafCompilerHelp(): Promise<void> {
-    return openUrl("https://www.overleaf.com/learn/how-to/Changing_compiler");
   },
 
   openExportHelp(topic: "upload" | "compiler" | "main" | "compile" | "download" | "texlive" | "mactex" | "miktex"): Promise<void> {

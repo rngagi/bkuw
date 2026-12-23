@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { backend, CommandError } from "../../lib/tauri";
+import { formatDuration } from "../../lib/utils";
 import type { AudioAttachment, AudioOwner, LexicalEntry } from "../../types/domain";
 import { claimPlayback, isCurrentPlayback, isMicrophoneBusy, releasePlayback, subscribeMicrophone } from "../../lib/audioCapture";
 import { AudioRecorder } from "./AudioRecorder";
@@ -144,16 +145,15 @@ function AudioRow({ item, busy, onRemove }: { item: AudioAttachment; busy: boole
   const name = item.originalFilename;
   return <div className="audio-row">
     <audio ref={player} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} onTimeUpdate={() => setPosition(player.current?.currentTime ?? 0)} onError={() => { setPlaying(false); setError(true); }} />
-    <div className="audio-file"><span title={name}>{name}</span><small>{time(item.durationMs / 1000)} · {(item.byteSize / 1024).toFixed(1)} KiB</small></div>
+    <div className="audio-file"><span title={name}>{name}</span><small>{formatDuration(item.durationMs / 1000)} · {(item.byteSize / 1024).toFixed(1)} KiB</small></div>
     <Button type="button" size="icon" variant="ghost" disabled={loading || microphoneBusy} onClick={() => void toggle()} aria-label={t(playing ? "audio.pause" : "audio.play", { name })}>{playing ? <Pause size={15} /> : <Play size={15} />}</Button>
     <input type="range" min={0} max={item.durationMs / 1000} step={0.1} value={position} disabled={!url.current} aria-label={t("audio.seek", { name })} onChange={(event) => { const seconds = Number(event.target.value); if (player.current) player.current.currentTime = seconds; setPosition(seconds); }} />
-    <span className="audio-time">{time(position)}</span>
+    <span className="audio-time">{formatDuration(position)}</span>
     <Button type="button" size="icon" variant="danger" disabled={busy} onClick={onRemove} aria-label={t("audio.remove", { name })}><Trash2 size={14} /></Button>
     {loading && <span role="status">{t("common.loading")}</span>}
     {error && <span className="image-error" role="alert">{t("audio.playFailed")}</span>}
   </div>;
 }
-function time(seconds: number) { return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`; }
 function errorKey(error: unknown) {
   if (error instanceof CommandError) return `error.${error.code}`;
   if (error instanceof Error && error.message === "audio_stale") return "error.audio_stale";

@@ -66,10 +66,15 @@ export function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+
 export function pngDataUrl(value: string): string {
-  const bytes = base64ToBytes(value);
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-  if (bytes.length < signature.length || signature.some((byte, index) => bytes[index] !== byte)) {
+  // The first 12 Base64 characters encode the first 9 bytes, covering the 8-byte PNG signature in O(1).
+  const header = atob(value.slice(0, 12));
+  if (
+    header.length < PNG_SIGNATURE.length
+    || PNG_SIGNATURE.some((byte, index) => header.charCodeAt(index) !== byte)
+  ) {
     throw new Error("image_invalid");
   }
   return `data:image/png;base64,${value}`;

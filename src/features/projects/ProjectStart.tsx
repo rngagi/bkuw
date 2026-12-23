@@ -1,14 +1,17 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import { FileSpreadsheet, FolderOpen, Plus, RefreshCw, X } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { FontManagerButton, type FontStatus } from "../fonts/FontManagerButton";
 import { backend, CommandError } from "../../lib/tauri";
 import type { ProjectSnapshot } from "../../types/domain";
 import { LocaleSelect } from "./LocaleSelect";
-import { CsvImportWizard } from "./CsvImportWizard";
+
+const CsvImportWizard = lazy(() =>
+  import("./CsvImportWizard").then((module) => ({ default: module.CsvImportWizard })),
+);
 
 interface ProjectStartProps {
   fontStatus?: FontStatus;
@@ -78,7 +81,19 @@ export function ProjectStart({ fontStatus, onManageFonts, onProject, onError, on
     }
   }
 
-  if (csvImportOpen) return <CsvImportWizard fontStatus={fontStatus} onManageFonts={onManageFonts} onCancel={() => setCsvImportOpen(false)} onProject={(snapshot) => onProject(snapshot, false)} onError={onError} />;
+  if (csvImportOpen) {
+    return (
+      <Suspense fallback={<main className="start-screen"><div className="editor-empty">{t("common.loading")}</div></main>}>
+        <CsvImportWizard
+          fontStatus={fontStatus}
+          onManageFonts={onManageFonts}
+          onCancel={() => setCsvImportOpen(false)}
+          onProject={(snapshot) => onProject(snapshot, false)}
+          onError={onError}
+        />
+      </Suspense>
+    );
+  }
 
   return (
     <main className="start-screen">

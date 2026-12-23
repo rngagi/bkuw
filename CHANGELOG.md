@@ -2,6 +2,18 @@
 
 本文件記錄各版本的程式變更。公開日期與安裝包以 [GitHub Releases](https://github.com/rngagi/bkuw/releases) 為準；現行行為見[產品規格](docs/product-spec.md)，指定版本的測試結果見[驗證報告](docs/reports/1.0.0-validation.md)。歷史條目中的 MP3 儲存與舊發布流程只描述當時實作。
 
+## 1.2.0
+
+### 中文
+
+- 快取詞條摘要並改善排序效率，加快大型專案的搜尋與瀏覽。
+- 更新詞條清單、編輯器與排序設定。在搜尋框中可用方向鍵切換詞條，按 Escape 清除搜尋。
+
+### English
+
+- Cached entry summaries and optimized sorting for faster search and browsing in large projects.
+- Updated the entry list, editor and sort settings. Use the arrow keys in the search field to navigate entries and Escape to clear the query.
+
 ## 1.1.0
 
 ### 中文

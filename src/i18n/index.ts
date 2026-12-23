@@ -69,6 +69,8 @@ const resources = {
         noMatch: "No matching entries", selectEntry: "Select an entry or create a new one.",
         closeProject: "Close project", untitled: "Untitled entry", moreSenses: "…{{count}} senses total", saved: "Saved", saving: "Saving…",
         unsaved: "Unsaved changes", saveFailed: "Save failed", deleted: "Entry deleted",
+        clearSearch: "Clear search", entryCount: "{{count}} entries", filteredCount: "{{shown}} / {{total}}",
+        shortcutNew: "New entry", shortcutSearch: "Search", shortcutSave: "Save", shortcutAddSense: "Add sense",
       },
       entry: {
         forms: "Forms", addForm: "Add form", writingSystem: "Writing system", text: "Text",
@@ -367,6 +369,8 @@ const resources = {
         newEntry: "新增詞條", search: "搜尋表記、簡釋與定義…", noEntries: "尚無詞條", noMatch: "找不到符合的詞條",
         selectEntry: "選取詞條或建立新詞條。", closeProject: "關閉專案", untitled: "未命名詞條", moreSenses: "…等 {{count}} 個義項", saved: "已儲存",
         saving: "儲存中…", unsaved: "尚未儲存", saveFailed: "儲存失敗", deleted: "已刪除詞條",
+        clearSearch: "清除搜尋", entryCount: "共 {{count}} 筆詞條", filteredCount: "{{shown}}／{{total}}",
+        shortcutNew: "新增詞條", shortcutSearch: "搜尋", shortcutSave: "儲存", shortcutAddSense: "新增義項",
       },
       entry: {
         forms: "表記", addForm: "新增表記", writingSystem: "書寫系統", text: "文字", notes: "詞條註記",

@@ -41,7 +41,7 @@ interface ExportError {
 type BusyTask = "preview" | "destination" | "export";
 
 function cloneSettings(settings: ExportSettings): ExportSettings {
-  return JSON.parse(JSON.stringify(settings)) as ExportSettings;
+  return structuredClone(settings);
 }
 
 export function ExportDialog({ open, snapshot, onOpenChange, onFlush, onSetAnalysisLanguage, onNavigateEntry }: Props) {

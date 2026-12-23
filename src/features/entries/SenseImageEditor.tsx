@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "../../components/ui/Button";
 import { pngDataUrl, prepareSenseImage } from "../../lib/imageCompression";
 import { backend, CommandError } from "../../lib/tauri";
+import { formatBytes } from "../../lib/utils";
 import type { LexicalEntry, SenseImage } from "../../types/domain";
 
 interface Props {
@@ -110,11 +111,6 @@ function SenseImageCard({ image, busy, onRemove }: { image: SenseImage; busy: bo
     <figcaption><span title={image.originalFilename}>{image.originalFilename}</span><small>{image.width}×{image.height} · {formatBytes(image.byteSize)}</small></figcaption>
     <Button type="button" size="icon" variant="danger" disabled={busy} onClick={onRemove} aria-label={t("entry.removeImage")}><Trash2 size={14} /></Button>
   </figure>;
-}
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 function errorKey(value: unknown) {

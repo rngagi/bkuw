@@ -29,7 +29,6 @@ const { backendMock, prepareImageMock } = vi.hoisted(() => ({
     detectXeLatex: vi.fn(),
     chooseCsvDestination: vi.fn(),
     openOverleaf: vi.fn(),
-    openOverleafCompilerHelp: vi.fn(),
     listFontPacks: vi.fn(),
     installFontPacks: vi.fn(),
     getPublishState: vi.fn(),
