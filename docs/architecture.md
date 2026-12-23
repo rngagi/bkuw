@@ -122,6 +122,8 @@ Owned children 使用 `ON DELETE CASCADE`。Relation target 被永久移除時�
 
 ## Unicode 與搜尋
 
+Rust 在記憶體中快取排序後的詞條摘要與搜尋鍵，依 SQLite 連線的變更計數判斷是否需要重建。SQLite 仍是資料來源。
+
 - 顯示文字在 Rust 寫入前正規化為 NFC。
 - `entry_forms.search_key` 與 `senses.search_key` 是可重建的衍生欄位：Unicode case fold、分解、移除 combining marks、再正規化。Sense key 只由 gloss＋definition 組成，不混入 POS 或語意類別。
 - query 使用同一演算法，對 form 或 sense search key 做 substring matching；Chinese、Tibetan、Thai、IPA 等未折疊內容仍保留並可搜尋。

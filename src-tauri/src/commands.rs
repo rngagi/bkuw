@@ -50,23 +50,21 @@ pub async fn check_latest_release(
 
 #[tauri::command]
 pub fn get_publish_state(state: State<'_, AppState>) -> AppResult<PublishState> {
-    let guard = active_session(&state)?;
-    let session = guard
-        .as_ref()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
-    let settings = session.load_publish_settings()?;
-    let deployment = session.load_publish_deployment()?;
-    let connection = crate::publish::connection_status(
-        &state.publish_runtime,
-        deployment.as_ref().map(|value| value.account_id.as_str()),
-        deployment
-            .as_ref()
-            .map(|value| value.workers_subdomain.clone()),
-    );
-    Ok(PublishState {
-        settings,
-        deployment,
-        connection,
+    with_session(&state, |session| {
+        let settings = session.load_publish_settings()?;
+        let deployment = session.load_publish_deployment()?;
+        let connection = crate::publish::connection_status(
+            &state.publish_runtime,
+            deployment.as_ref().map(|value| value.account_id.as_str()),
+            deployment
+                .as_ref()
+                .map(|value| value.workers_subdomain.clone()),
+        );
+        Ok(PublishState {
+            settings,
+            deployment,
+            connection,
+        })
     })
 }
 
@@ -142,11 +140,7 @@ pub fn save_publish_settings(
     state: State<'_, AppState>,
     settings: PublishSettingsV1,
 ) -> AppResult<PublishSettingsV1> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .save_publish_settings(settings)
+    with_session_mut(&state, |session| session.save_publish_settings(settings))
 }
 
 #[tauri::command]
@@ -231,17 +225,15 @@ pub async fn publish_site(
     })
     .await?;
     let state = app.state::<AppState>();
-    let mut guard = active_session(&state)?;
-    let session = guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
-    if session.snapshot()?.project.id != project_id {
-        return Err(AppError::new(
-            "project_changed",
-            "Another project was opened while publishing.",
-        ));
-    }
-    session.save_publish_deployment(&saved_deployment)?;
+    with_session_mut(&state, |session| {
+        if session.project_id()? != project_id {
+            return Err(AppError::new(
+                "project_changed",
+                "Another project was opened while publishing.",
+            ));
+        }
+        session.save_publish_deployment(&saved_deployment)
+    })?;
     Ok(result)
 }
 
@@ -287,30 +279,19 @@ pub async fn retry_publish_cleanup(app: AppHandle) -> AppResult<usize> {
     })
     .await?;
     let state = app.state::<AppState>();
-    let mut guard = active_session(&state)?;
-    if guard
-        .as_ref()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .snapshot()?
-        .project
-        .id
-        != project_id
-    {
-        return Err(AppError::new(
-            "project_changed",
-            "Another project was opened while cleaning website media.",
-        ));
-    }
-    if let Some(mut deployment) = guard
-        .as_ref()
-        .and_then(|session| session.load_publish_deployment().ok().flatten())
-    {
-        deployment.cleanup_pending = false;
-        guard
-            .as_mut()
-            .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-            .save_publish_deployment(&deployment)?;
-    }
+    with_session_mut(&state, |session| {
+        if session.project_id()? != project_id {
+            return Err(AppError::new(
+                "project_changed",
+                "Another project was opened while cleaning website media.",
+            ));
+        }
+        if let Some(mut deployment) = session.load_publish_deployment().ok().flatten() {
+            deployment.cleanup_pending = false;
+            session.save_publish_deployment(&deployment)?;
+        }
+        Ok(())
+    })?;
     Ok(deleted)
 }
 
@@ -329,18 +310,16 @@ fn project_deployment(
     app: &AppHandle,
 ) -> AppResult<(String, crate::domain::PublishDeploymentState)> {
     let state = app.state::<AppState>();
-    let guard = active_session(&state)?;
-    let session = guard
-        .as_ref()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
-    let project_id = session.snapshot()?.project.id;
-    let deployment = session.load_publish_deployment()?.ok_or_else(|| {
-        AppError::new(
-            "publish_not_deployed",
-            "This project has not been published.",
-        )
-    })?;
-    Ok((project_id, deployment))
+    with_session(&state, |session| {
+        let project_id = session.project_id()?;
+        let deployment = session.load_publish_deployment()?.ok_or_else(|| {
+            AppError::new(
+                "publish_not_deployed",
+                "This project has not been published.",
+            )
+        })?;
+        Ok((project_id, deployment))
+    })
 }
 
 fn transition_publication(
@@ -350,17 +329,15 @@ fn transition_publication(
     next: PublishLifecycleStatus,
 ) -> AppResult<()> {
     let state = app.state::<AppState>();
-    let mut guard = active_session(&state)?;
-    let session = guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
-    if session.snapshot()?.project.id != project_id {
-        return Err(AppError::new(
-            "project_changed",
-            "Another project was opened during the website operation.",
-        ));
-    }
-    session.set_publish_lifecycle_status(expected, next)
+    with_session_mut(&state, |session| {
+        if session.project_id()? != project_id {
+            return Err(AppError::new(
+                "project_changed",
+                "Another project was opened during the website operation.",
+            ));
+        }
+        session.set_publish_lifecycle_status(expected, next)
+    })
 }
 
 #[tauri::command]
@@ -457,17 +434,15 @@ pub async fn revoke_publish_site(
             })
             .await?;
             let state = app.state::<AppState>();
-            let mut guard = active_session(&state)?;
-            let session = guard
-                .as_mut()
-                .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
-            if session.snapshot()?.project.id != project_id {
-                return Err(AppError::new(
-                    "project_changed",
-                    "Another project was opened during the website operation.",
-                ));
-            }
-            session.delete_publish_deployment()?;
+            with_session_mut(&state, |session| {
+                if session.project_id()? != project_id {
+                    return Err(AppError::new(
+                        "project_changed",
+                        "Another project was opened during the website operation.",
+                    ));
+                }
+                session.delete_publish_deployment()
+            })?;
         }
     }
     get_publish_state(app.state())
@@ -530,6 +505,22 @@ fn active_session<'a>(
     Ok(guard)
 }
 
+fn with_session<T>(
+    state: &State<'_, AppState>,
+    operation: impl FnOnce(&ProjectSession) -> AppResult<T>,
+) -> AppResult<T> {
+    let guard = active_session(state)?;
+    operation(guard.as_ref().expect("active_session guarantees Some"))
+}
+
+fn with_session_mut<T>(
+    state: &State<'_, AppState>,
+    operation: impl FnOnce(&mut ProjectSession) -> AppResult<T>,
+) -> AppResult<T> {
+    let mut guard = active_session(state)?;
+    operation(guard.as_mut().expect("active_session guarantees Some"))
+}
+
 async fn run_blocking<T, F>(task: F) -> AppResult<T>
 where
     T: Send + 'static,
@@ -547,21 +538,25 @@ where
 }
 
 #[tauri::command]
-pub fn create_project(
-    state: State<'_, AppState>,
+pub async fn create_project(
+    app: AppHandle,
     request: CreateProjectRequest,
 ) -> AppResult<ProjectSnapshot> {
-    let mut guard = lock_state(&state)?;
-    if guard.is_some() {
-        return Err(AppError::new(
-            "project_open",
-            "Close the current project before creating another one.",
-        ));
-    }
-    let session = ProjectSession::create(request)?;
-    let snapshot = session.snapshot()?;
-    *guard = Some(session);
-    Ok(snapshot)
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state)?;
+        if guard.is_some() {
+            return Err(AppError::new(
+                "project_open",
+                "Close the current project before creating another one.",
+            ));
+        }
+        let session = ProjectSession::create(request)?;
+        let snapshot = session.snapshot()?;
+        *guard = Some(session);
+        Ok(snapshot)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -605,18 +600,22 @@ pub async fn create_project_from_csv(
 }
 
 #[tauri::command]
-pub fn open_project(state: State<'_, AppState>, path: String) -> AppResult<ProjectSnapshot> {
-    let mut guard = lock_state(&state)?;
-    if guard.is_some() {
-        return Err(AppError::new(
-            "project_open",
-            "Close the current project before opening another one.",
-        ));
-    }
-    let session = ProjectSession::open(path)?;
-    let snapshot = session.snapshot()?;
-    *guard = Some(session);
-    Ok(snapshot)
+pub async fn open_project(app: AppHandle, path: String) -> AppResult<ProjectSnapshot> {
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        let mut guard = lock_state(&state)?;
+        if guard.is_some() {
+            return Err(AppError::new(
+                "project_open",
+                "Close the current project before opening another one.",
+            ));
+        }
+        let session = ProjectSession::open(path)?;
+        let snapshot = session.snapshot()?;
+        *guard = Some(session);
+        Ok(snapshot)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -629,135 +628,119 @@ pub fn close_project(state: State<'_, AppState>) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn get_project_snapshot(state: State<'_, AppState>) -> AppResult<ProjectSnapshot> {
-    let guard = active_session(&state)?;
-    guard
-        .as_ref()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .snapshot()
+pub async fn get_project_snapshot(app: AppHandle) -> AppResult<ProjectSnapshot> {
+    run_blocking(move || with_session(&app.state::<AppState>(), ProjectSession::snapshot)).await
 }
 
 #[tauri::command]
-pub fn update_project_settings(
-    state: State<'_, AppState>,
+pub async fn update_project_settings(
+    app: AppHandle,
     request: UpdateProjectSettingsRequest,
 ) -> AppResult<ProjectSnapshot> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .update_settings(request)
+    run_blocking(move || {
+        with_session_mut(&app.state::<AppState>(), |session| {
+            session.update_settings(request)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn query_entry_summaries(
-    state: State<'_, AppState>,
-    query: String,
-) -> AppResult<Vec<EntrySummary>> {
-    let guard = active_session(&state)?;
-    guard
-        .as_ref()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .query_entries(&query)
+pub async fn query_entry_summaries(app: AppHandle, query: String) -> AppResult<Vec<EntrySummary>> {
+    run_blocking(move || {
+        with_session(&app.state::<AppState>(), |session| {
+            session.query_entries(&query)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn load_entry(state: State<'_, AppState>, id: String) -> AppResult<LexicalEntry> {
-    let guard = active_session(&state)?;
-    guard
-        .as_ref()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .load_entry(&id)
+pub async fn load_entry(app: AppHandle, id: String) -> AppResult<LexicalEntry> {
+    run_blocking(move || with_session(&app.state::<AppState>(), |session| session.load_entry(&id)))
+        .await
 }
 
 #[tauri::command]
-pub fn create_entry(state: State<'_, AppState>) -> AppResult<LexicalEntry> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .create_entry()
+pub async fn create_entry(app: AppHandle) -> AppResult<LexicalEntry> {
+    run_blocking(move || with_session_mut(&app.state::<AppState>(), ProjectSession::create_entry))
+        .await
 }
 
 #[tauri::command]
-pub fn save_entry(
-    state: State<'_, AppState>,
-    request: SaveEntryRequest,
-) -> AppResult<LexicalEntry> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .save_entry(request)
+pub async fn save_entry(app: AppHandle, request: SaveEntryRequest) -> AppResult<LexicalEntry> {
+    run_blocking(move || {
+        with_session_mut(&app.state::<AppState>(), |session| {
+            session.save_entry(request)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_sense_images(
-    state: State<'_, AppState>,
-    sense_id: String,
-) -> AppResult<Vec<SenseImage>> {
-    let guard = active_session(&state)?;
-    guard
-        .as_ref()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .list_sense_images(&sense_id)
+pub async fn list_sense_images(app: AppHandle, sense_id: String) -> AppResult<Vec<SenseImage>> {
+    run_blocking(move || {
+        with_session(&app.state::<AppState>(), |session| {
+            session.list_sense_images(&sense_id)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn attach_sense_image(
-    state: State<'_, AppState>,
+pub async fn attach_sense_image(
+    app: AppHandle,
     request: AttachSenseImageRequest,
 ) -> AppResult<SenseImageMutation> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .attach_sense_image(request)
+    run_blocking(move || {
+        with_session_mut(&app.state::<AppState>(), |session| {
+            session.attach_sense_image(request)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn load_sense_image(
-    state: State<'_, AppState>,
-    image_id: String,
-) -> AppResult<SenseImageContent> {
-    let guard = active_session(&state)?;
-    guard
-        .as_ref()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .load_sense_image(&image_id)
+pub async fn load_sense_image(app: AppHandle, image_id: String) -> AppResult<SenseImageContent> {
+    run_blocking(move || {
+        with_session(&app.state::<AppState>(), |session| {
+            session.load_sense_image(&image_id)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn remove_sense_image(
-    state: State<'_, AppState>,
+pub async fn remove_sense_image(
+    app: AppHandle,
     request: RemoveSenseImageRequest,
 ) -> AppResult<SenseImageMutation> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .remove_sense_image(request)
+    run_blocking(move || {
+        with_session_mut(&app.state::<AppState>(), |session| {
+            session.remove_sense_image(request)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn delete_entry(
-    state: State<'_, AppState>,
-    request: DeleteEntryRequest,
-) -> AppResult<DeletedEntry> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .delete_entry(request)
+pub async fn delete_entry(app: AppHandle, request: DeleteEntryRequest) -> AppResult<DeletedEntry> {
+    run_blocking(move || {
+        with_session_mut(&app.state::<AppState>(), |session| {
+            session.delete_entry(request)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn restore_entry(state: State<'_, AppState>, id: String) -> AppResult<LexicalEntry> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .restore_entry(&id)
+pub async fn restore_entry(app: AppHandle, id: String) -> AppResult<LexicalEntry> {
+    run_blocking(move || {
+        with_session_mut(&app.state::<AppState>(), |session| {
+            session.restore_entry(&id)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -765,38 +748,35 @@ pub fn save_export_settings(
     state: State<'_, AppState>,
     settings: ExportSettingsV1,
 ) -> AppResult<ExportSettingsV1> {
-    let mut guard = active_session(&state)?;
-    guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?
-        .save_export_settings(settings.clone())?;
-    Ok(settings)
+    with_session_mut(&state, |session| session.save_export_settings(settings))
 }
 
 #[tauri::command]
-pub fn save_entry_sort_settings(
-    state: State<'_, AppState>,
+pub async fn save_entry_sort_settings(
+    app: AppHandle,
     settings: EntrySortSettingsV2,
 ) -> AppResult<ProjectSnapshot> {
-    let mut guard = active_session(&state)?;
-    let session = guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
-    session.save_entry_sort_settings(settings)?;
-    session.snapshot()
+    run_blocking(move || {
+        with_session_mut(&app.state::<AppState>(), |session| {
+            session.save_entry_sort_settings(settings)?;
+            session.snapshot()
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_manual_sort_layout(
-    state: State<'_, AppState>,
+pub async fn save_manual_sort_layout(
+    app: AppHandle,
     layout: ManualSortLayoutV1,
 ) -> AppResult<ProjectSnapshot> {
-    let mut guard = active_session(&state)?;
-    let session = guard
-        .as_mut()
-        .ok_or_else(|| AppError::new("no_project", "No project is currently open."))?;
-    session.save_manual_sort_layout(layout)?;
-    session.snapshot()
+    run_blocking(move || {
+        with_session_mut(&app.state::<AppState>(), |session| {
+            session.save_manual_sort_layout(layout)?;
+            session.snapshot()
+        })
+    })
+    .await
 }
 
 #[tauri::command]

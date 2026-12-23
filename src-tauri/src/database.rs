@@ -4,6 +4,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -39,11 +40,19 @@ const PUBLISH_SITE_MIGRATION: &str = include_str!("../migrations/008_publish_sit
 const PUBLISH_LIFECYCLE_MIGRATION: &str = include_str!("../migrations/009_publish_lifecycle.sql");
 const LATEST_SCHEMA_VERSION: i64 = 9;
 
+struct SummaryCache {
+    total_changes: i64,
+    ordered_summaries: Vec<EntrySummary>,
+    /// Parallel to `ordered_summaries`: NUL-delimited search_keys across all forms and senses.
+    search_blobs: Vec<String>,
+}
+
 pub struct ProjectSession {
     root: PathBuf,
     connection: Connection,
     lock_file: File,
     session_token: String,
+    summary_cache: Mutex<Option<SummaryCache>>,
 }
 
 impl ProjectSession {
@@ -111,6 +120,7 @@ impl ProjectSession {
                 connection,
                 lock_file,
                 session_token: new_id(),
+                summary_cache: Mutex::new(None),
             })
         })();
 
@@ -297,6 +307,7 @@ impl ProjectSession {
             connection,
             lock_file,
             session_token: new_id(),
+            summary_cache: Mutex::new(None),
         })
     }
 
@@ -305,14 +316,17 @@ impl ProjectSession {
         Ok(())
     }
 
+    pub fn project_id(&self) -> AppResult<String> {
+        project_id(&self.connection)
+    }
+
     pub fn snapshot(&self) -> AppResult<ProjectSnapshot> {
         let project = load_project(&self.connection)?;
         let writing_systems = load_writing_systems(&self.connection)?;
         let entry_sort_settings = load_entry_sort_settings(&self.connection, &writing_systems)?;
         let manual_sort_layout = load_manual_sort_layout(&self.connection)?;
         let semantic_domain_options = load_metadata_options(&self.connection, "semantic_domain")?;
-        let entries = query_summaries(
-            &self.connection,
+        let entries = self.query_entries_with_metadata(
             "",
             &entry_sort_settings,
             &manual_sort_layout,
@@ -322,8 +336,8 @@ impl ProjectSession {
         Ok(ProjectSnapshot {
             root_path: self.root.to_string_lossy().into_owned(),
             export_settings: load_export_settings(&self.connection, &project, &writing_systems)?,
-            entry_sort_settings: entry_sort_settings.clone(),
-            manual_sort_layout: manual_sort_layout.clone(),
+            entry_sort_settings,
+            manual_sort_layout,
             project,
             writing_systems,
             part_of_speech_options: load_metadata_options(&self.connection, "part_of_speech")?,
@@ -512,16 +526,83 @@ impl ProjectSession {
     }
 
     pub fn query_entries(&self, query: &str) -> AppResult<Vec<EntrySummary>> {
+        let key = search_key(query.trim());
+        // Preserve exact SQLite LIKE wildcard semantics if the user typed '%' or '_'.
+        let has_like_wildcards = key.contains('%') || key.contains('_');
+        if !has_like_wildcards {
+            let current_changes = connection_total_changes(&self.connection)?;
+            if let Ok(guard) = self.summary_cache.lock()
+                && let Some(cache) = guard.as_ref()
+                && cache.total_changes == current_changes
+            {
+                return Ok(filter_cached_summaries(cache, &key));
+            }
+            let systems = load_writing_systems(&self.connection)?;
+            let semantic_domain_options =
+                load_metadata_options(&self.connection, "semantic_domain")?;
+            let settings = load_entry_sort_settings(&self.connection, &systems)?;
+            let layout = load_manual_sort_layout(&self.connection)?;
+            return self.query_entries_with_metadata(
+                query,
+                &settings,
+                &layout,
+                &systems,
+                &semantic_domain_options,
+            );
+        }
         let systems = load_writing_systems(&self.connection)?;
         let semantic_domain_options = load_metadata_options(&self.connection, "semantic_domain")?;
-        query_summaries(
+        query_summaries_sql(
             &self.connection,
-            query,
+            &key,
             &load_entry_sort_settings(&self.connection, &systems)?,
             &load_manual_sort_layout(&self.connection)?,
             &systems,
             &semantic_domain_options,
         )
+    }
+
+    fn query_entries_with_metadata(
+        &self,
+        query: &str,
+        settings: &EntrySortSettingsV2,
+        layout: &ManualSortLayoutV1,
+        systems: &[WritingSystem],
+        semantic_domain_options: &[String],
+    ) -> AppResult<Vec<EntrySummary>> {
+        let key = search_key(query.trim());
+        if key.contains('%') || key.contains('_') {
+            return query_summaries_sql(
+                &self.connection,
+                &key,
+                settings,
+                layout,
+                systems,
+                semantic_domain_options,
+            );
+        }
+        let current_changes = connection_total_changes(&self.connection)?;
+        let mut guard = self
+            .summary_cache
+            .lock()
+            .map_err(|_| AppError::new("internal", "Summary cache lock poisoned."))?;
+        let needs_rebuild = guard
+            .as_ref()
+            .is_none_or(|cache| cache.total_changes != current_changes);
+        if needs_rebuild {
+            *guard = Some(build_summary_cache(
+                &self.connection,
+                current_changes,
+                settings,
+                layout,
+                systems,
+                semantic_domain_options,
+            )?);
+        }
+        Ok(filter_cached_summaries(
+            guard.as_ref().expect("cache populated"),
+            &key,
+        ))
     }
 
     pub fn load_entry(&self, id: &str) -> AppResult<LexicalEntry> {
@@ -574,11 +655,15 @@ impl ProjectSession {
         replace_senses(&transaction, &id, &request.entry.senses)?;
         insert_relations(&transaction, &id, &request.entry.relations)?;
         transaction.commit()?;
-        self.clean_removed_audio(&previous_audio, &id)?;
-        let current_images = load_entry_image_paths(&self.connection, &id)?;
-        for relative_path in previous_images.difference(&current_images) {
-            if let Ok(path) = self.media_path(relative_path) {
-                let _ = fs::remove_file(path);
+        if !previous_audio.is_empty() {
+            self.clean_removed_audio(&previous_audio, &id)?;
+        }
+        if !previous_images.is_empty() {
+            let current_images = load_entry_image_paths(&self.connection, &id)?;
+            for relative_path in previous_images.difference(&current_images) {
+                if let Ok(path) = self.media_path(relative_path) {
+                    let _ = fs::remove_file(path);
+                }
             }
         }
         load_entry(&self.connection, &id, false)
@@ -968,7 +1053,8 @@ impl ProjectSession {
         mut settings: PublishSettingsV1,
     ) -> AppResult<PublishSettingsV1> {
         settings.bucket_name = crate::publish::media_bucket_name(&settings.worker_name);
-        crate::publish::validate_settings(&settings, &self.snapshot()?.writing_systems)?;
+        let systems = load_writing_systems(&self.connection)?;
+        crate::publish::validate_settings(&settings, &systems)?;
         if let Some(deployment) = self.load_publish_deployment()?
             && (settings.worker_name != deployment.worker_name
                 || settings.bucket_name != deployment.bucket_name)
@@ -1294,6 +1380,10 @@ fn connect(database_path: &Path) -> AppResult<Connection> {
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
+    connection.pragma_update(None, "synchronous", "NORMAL")?;
+    connection.pragma_update(None, "temp_store", "MEMORY")?;
+    connection.pragma_update(None, "cache_size", -16384)?;
+    connection.pragma_update(None, "mmap_size", 268_435_456_i64)?;
     Ok(connection)
 }
 
@@ -1878,78 +1968,65 @@ fn replace_metadata_options(
     Ok(())
 }
 
-fn query_summaries(
+fn connection_total_changes(connection: &Connection) -> AppResult<i64> {
+    let mut statement = connection.prepare_cached("SELECT total_changes()")?;
+    Ok(statement.query_row([], |row| row.get(0))?)
+}
+
+fn filter_cached_summaries(cache: &SummaryCache, key: &str) -> Vec<EntrySummary> {
+    if key.is_empty() {
+        return cache.ordered_summaries.clone();
+    }
+    cache
+        .ordered_summaries
+        .iter()
+        .zip(cache.search_blobs.iter())
+        .filter(|(_, blob)| blob.contains(key))
+        .map(|(summary, _)| summary.clone())
+        .collect()
+}
+
+fn build_summary_cache(
     connection: &Connection,
-    query: &str,
+    total_changes: i64,
+    settings: &EntrySortSettingsV2,
+    layout: &ManualSortLayoutV1,
+    systems: &[WritingSystem],
+    semantic_domain_options: &[String],
+) -> AppResult<SummaryCache> {
+    let (rows, mut search_by_id) = load_sortable_summaries(connection, None, settings, systems)?;
+    let language_tag = systems
+        .iter()
+        .find(|system| system.id == settings.writing_system_id)
+        .and_then(|system| system.language_tag.as_deref());
+    let ordered_summaries = crate::ordering::order_summaries(
+        rows,
+        settings,
+        layout,
+        language_tag,
+        semantic_domain_options,
+    );
+    let search_blobs = ordered_summaries
+        .iter()
+        .map(|summary| search_by_id.remove(&summary.id).unwrap_or_default())
+        .collect();
+    Ok(SummaryCache {
+        total_changes,
+        ordered_summaries,
+        search_blobs,
+    })
+}
+
+fn query_summaries_sql(
+    connection: &Connection,
+    key: &str,
     settings: &EntrySortSettingsV2,
     layout: &ManualSortLayoutV1,
     systems: &[WritingSystem],
     semantic_domain_options: &[String],
 ) -> AppResult<Vec<EntrySummary>> {
-    let key = search_key(query.trim());
-    let pattern = format!("%{key}%");
-    let mut senses_by_entry = load_entry_sense_summaries(connection, &key, &pattern)?;
-    let mut statement = connection.prepare(
-        "SELECT e.id,
-                COALESCE((
-                  SELECT f.text FROM entry_forms f
-                  JOIN writing_systems w ON w.id = f.writing_system_id
-                  WHERE f.entry_id = e.id AND w.display_role = 'primary'
-                  ORDER BY f.sort_order LIMIT 1
-                ), ''),
-                (SELECT f.text FROM entry_forms f
-                 JOIN writing_systems w ON w.id = f.writing_system_id
-                 WHERE f.entry_id = e.id AND w.display_role = 'secondary'
-                 ORDER BY f.sort_order LIMIT 1),
-                (SELECT f.writing_system_id FROM entry_forms f
-                 JOIN writing_systems w ON w.id = f.writing_system_id
-                 WHERE f.entry_id = e.id AND w.type IN ('phonetic', 'phonemic')
-                 ORDER BY CASE w.type WHEN 'phonetic' THEN 0 ELSE 1 END,
-                          w.sort_order, f.sort_order LIMIT 1),
-                (SELECT f.text FROM entry_forms f
-                 JOIN writing_systems w ON w.id = f.writing_system_id
-                 WHERE f.entry_id = e.id AND w.type IN ('phonetic', 'phonemic')
-                 ORDER BY CASE w.type WHEN 'phonetic' THEN 0 ELSE 1 END,
-                          w.sort_order, f.sort_order LIMIT 1),
-                e.revision
-                ,e.section_override
-                ,COALESCE((SELECT f.text FROM entry_forms f
-                           WHERE f.entry_id = e.id AND f.writing_system_id = ?3
-                           ORDER BY f.sort_order LIMIT 1), '')
-                ,(SELECT s.semantic_domain FROM senses s
-                  WHERE s.entry_id = e.id AND TRIM(COALESCE(s.semantic_domain, '')) != ''
-                  ORDER BY s.sort_order, s.id LIMIT 1)
-         FROM lexical_entries e
-         WHERE e.deleted_at IS NULL
-           AND (?1 = '' OR EXISTS (
-             SELECT 1 FROM entry_forms f
-             WHERE f.entry_id = e.id AND f.search_key LIKE ?2
-           ) OR EXISTS (
-             SELECT 1 FROM senses s
-             WHERE s.entry_id = e.id AND s.search_key LIKE ?2
-           ))
-         ORDER BY e.created_at, e.id",
-    )?;
-    let rows = statement.query_map(params![key, pattern, settings.writing_system_id], |row| {
-        let id: String = row.get(0)?;
-        Ok(crate::ordering::SortableSummary {
-            summary: EntrySummary {
-                senses: senses_by_entry.remove(&id).unwrap_or_default(),
-                id,
-                primary_form: row.get(1)?,
-                secondary_form: row.get(2)?,
-                pronunciation_writing_system_id: row.get(3)?,
-                pronunciation_form: row.get(4)?,
-                revision: row.get(5)?,
-                section_label: None,
-                manual_order_pending: false,
-            },
-            section_override: row.get(6)?,
-            sort_text: row.get::<_, String>(7)?,
-            semantic_domain: row.get(8)?,
-        })
-    })?;
-    let rows = rows.collect::<Result<Vec<_>, _>>()?;
+    let filter = (!key.is_empty()).then_some(key);
+    let (rows, _) = load_sortable_summaries(connection, filter, settings, systems)?;
     let language_tag = systems
         .iter()
         .find(|system| system.id == settings.writing_system_id)
@@ -1963,40 +2040,258 @@ fn query_summaries(
     ))
 }
 
-fn load_entry_sense_summaries(
+fn load_sortable_summaries(
     connection: &Connection,
-    search_key: &str,
-    search_pattern: &str,
-) -> AppResult<HashMap<String, Vec<EntrySenseSummary>>> {
-    let mut statement = connection.prepare(
-        "SELECT s.entry_id, s.part_of_speech, s.gloss
-         FROM senses s
-         JOIN lexical_entries e ON e.id = s.entry_id
-         WHERE e.deleted_at IS NULL
-           AND (?1 = '' OR EXISTS (
-             SELECT 1 FROM entry_forms f
-             WHERE f.entry_id = e.id AND f.search_key LIKE ?2
-           ) OR EXISTS (
-             SELECT 1 FROM senses matched_sense
-             WHERE matched_sense.entry_id = e.id AND matched_sense.search_key LIKE ?2
-           ))
-         ORDER BY s.entry_id, s.sort_order, s.id",
-    )?;
-    let rows = statement.query_map(params![search_key, search_pattern], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            EntrySenseSummary {
-                part_of_speech: row.get(1)?,
-                gloss: row.get(2)?,
-            },
-        ))
-    })?;
-    let mut summaries: HashMap<String, Vec<EntrySenseSummary>> = HashMap::new();
-    for row in rows {
-        let (entry_id, summary) = row?;
-        summaries.entry(entry_id).or_default().push(summary);
+    search_filter: Option<&str>,
+    settings: &EntrySortSettingsV2,
+    systems: &[WritingSystem],
+) -> AppResult<(
+    Vec<crate::ordering::SortableSummary>,
+    HashMap<String, String>,
+)> {
+    let primary_ws_id = systems
+        .iter()
+        .find(|system| system.display_role.as_deref() == Some("primary"))
+        .map(|system| system.id.as_str());
+    let secondary_ws_id = systems
+        .iter()
+        .find(|system| system.display_role.as_deref() == Some("secondary"))
+        .map(|system| system.id.as_str());
+    let sort_ws_id = settings.writing_system_id.as_str();
+    let pronunciation_rank: HashMap<&str, (u8, i64)> = systems
+        .iter()
+        .filter_map(|system| match system.kind.as_str() {
+            "phonetic" => Some((system.id.as_str(), (0u8, system.sort_order))),
+            "phonemic" => Some((system.id.as_str(), (1u8, system.sort_order))),
+            _ => None,
+        })
+        .collect();
+
+    let mut rows = Vec::new();
+    let mut index_by_id: HashMap<String, usize> = HashMap::new();
+    if let Some(key) = search_filter {
+        let pattern = format!("%{key}%");
+        let mut statement = connection.prepare_cached(
+            "SELECT e.id, e.revision, e.section_override
+             FROM lexical_entries e
+             WHERE e.deleted_at IS NULL
+               AND e.id IN (
+                 SELECT entry_id FROM entry_forms WHERE search_key LIKE ?1
+                 UNION
+                 SELECT entry_id FROM senses WHERE search_key LIKE ?1
+               )
+             ORDER BY e.created_at, e.id",
+        )?;
+        let mapped = statement.query_map(params![pattern], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for item in mapped {
+            let (id, revision, section_override) = item?;
+            let idx = rows.len();
+            index_by_id.insert(id.clone(), idx);
+            rows.push(crate::ordering::SortableSummary {
+                summary: EntrySummary {
+                    id,
+                    primary_form: String::new(),
+                    secondary_form: None,
+                    pronunciation_writing_system_id: None,
+                    pronunciation_form: None,
+                    senses: Vec::new(),
+                    revision,
+                    section_label: None,
+                    manual_order_pending: false,
+                },
+                sort_text: String::new(),
+                section_override,
+                semantic_domain: None,
+            });
+        }
+    } else {
+        let mut statement = connection.prepare_cached(
+            "SELECT id, revision, section_override
+             FROM lexical_entries
+             WHERE deleted_at IS NULL
+             ORDER BY created_at, id",
+        )?;
+        let mapped = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+        for item in mapped {
+            let (id, revision, section_override) = item?;
+            let idx = rows.len();
+            index_by_id.insert(id.clone(), idx);
+            rows.push(crate::ordering::SortableSummary {
+                summary: EntrySummary {
+                    id,
+                    primary_form: String::new(),
+                    secondary_form: None,
+                    pronunciation_writing_system_id: None,
+                    pronunciation_form: None,
+                    senses: Vec::new(),
+                    revision,
+                    section_label: None,
+                    manual_order_pending: false,
+                },
+                sort_text: String::new(),
+                section_override,
+                semantic_domain: None,
+            });
+        }
     }
-    Ok(summaries)
+
+    if rows.is_empty() {
+        return Ok((rows, HashMap::new()));
+    }
+
+    let collect_search = search_filter.is_none();
+    let mut search_blobs: Vec<String> = if collect_search {
+        vec![String::new(); rows.len()]
+    } else {
+        Vec::new()
+    };
+    let mut has_primary = vec![false; rows.len()];
+    let mut has_sort = vec![false; rows.len()];
+    let mut best_pronunciation: Vec<Option<(u8, i64, i64)>> = vec![None; rows.len()];
+
+    // Single pass over entry_forms ordered by (entry_id, sort_order) — zero correlated subqueries or WS joins.
+    {
+        let mut statement = connection.prepare_cached(
+            "SELECT entry_id, writing_system_id, text, search_key, sort_order
+             FROM entry_forms
+             ORDER BY entry_id, sort_order",
+        )?;
+        let mut raw_rows = statement.query([])?;
+        let mut last_entry_id = String::new();
+        let mut last_index: Option<usize> = None;
+        while let Some(row) = raw_rows.next()? {
+            let entry_id: rusqlite::types::ValueRef<'_> = row.get_ref_unwrap(0);
+            let entry_id_str = entry_id.as_str().map_err(rusqlite::Error::from)?;
+            let idx = if entry_id_str == last_entry_id {
+                last_index
+            } else {
+                last_entry_id.clear();
+                last_entry_id.push_str(entry_id_str);
+                last_index = index_by_id.get(entry_id_str).copied();
+                last_index
+            };
+            let Some(idx) = idx else { continue };
+
+            let ws_id = row
+                .get_ref_unwrap(1)
+                .as_str()
+                .map_err(rusqlite::Error::from)?;
+            let text = row
+                .get_ref_unwrap(2)
+                .as_str()
+                .map_err(rusqlite::Error::from)?;
+            if collect_search {
+                let sk = row
+                    .get_ref_unwrap(3)
+                    .as_str()
+                    .map_err(rusqlite::Error::from)?;
+                if !sk.is_empty() {
+                    let blob = &mut search_blobs[idx];
+                    if !blob.is_empty() {
+                        blob.push('\0');
+                    }
+                    blob.push_str(sk);
+                }
+            }
+            if !has_primary[idx] && primary_ws_id == Some(ws_id) {
+                rows[idx].summary.primary_form = text.to_owned();
+                has_primary[idx] = true;
+            }
+            if rows[idx].summary.secondary_form.is_none() && secondary_ws_id == Some(ws_id) {
+                rows[idx].summary.secondary_form = Some(text.to_owned());
+            }
+            if !has_sort[idx] && sort_ws_id == ws_id {
+                rows[idx].sort_text = text.to_owned();
+                has_sort[idx] = true;
+            }
+            if let Some(&(type_rank, ws_sort_order)) = pronunciation_rank.get(ws_id) {
+                let form_sort_order: i64 = row.get(4)?;
+                let candidate = (type_rank, ws_sort_order, form_sort_order);
+                if best_pronunciation[idx].is_none_or(|current| candidate < current) {
+                    best_pronunciation[idx] = Some(candidate);
+                    rows[idx].summary.pronunciation_writing_system_id = Some(ws_id.to_owned());
+                    rows[idx].summary.pronunciation_form = Some(text.to_owned());
+                }
+            }
+        }
+    }
+
+    // Single pass over senses ordered by (entry_id, sort_order, id).
+    {
+        let mut statement = connection.prepare_cached(
+            "SELECT entry_id, part_of_speech, gloss, semantic_domain, search_key
+             FROM senses
+             ORDER BY entry_id, sort_order, id",
+        )?;
+        let mut raw_rows = statement.query([])?;
+        let mut last_entry_id = String::new();
+        let mut last_index: Option<usize> = None;
+        while let Some(row) = raw_rows.next()? {
+            let entry_id_str = row
+                .get_ref_unwrap(0)
+                .as_str()
+                .map_err(rusqlite::Error::from)?;
+            let idx = if entry_id_str == last_entry_id {
+                last_index
+            } else {
+                last_entry_id.clear();
+                last_entry_id.push_str(entry_id_str);
+                last_index = index_by_id.get(entry_id_str).copied();
+                last_index
+            };
+            let Some(idx) = idx else { continue };
+
+            let part_of_speech: Option<String> = row.get(1)?;
+            let gloss: Option<String> = row.get(2)?;
+            let semantic_domain: Option<String> = row.get(3)?;
+            if collect_search {
+                let sk = row
+                    .get_ref_unwrap(4)
+                    .as_str()
+                    .map_err(rusqlite::Error::from)?;
+                if !sk.is_empty() {
+                    let blob = &mut search_blobs[idx];
+                    if !blob.is_empty() {
+                        blob.push('\0');
+                    }
+                    blob.push_str(sk);
+                }
+            }
+            if rows[idx].semantic_domain.is_none()
+                && semantic_domain
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+            {
+                rows[idx].semantic_domain = semantic_domain;
+            }
+            rows[idx].summary.senses.push(EntrySenseSummary {
+                part_of_speech,
+                gloss,
+            });
+        }
+    }
+
+    let search_map = if collect_search {
+        rows.iter()
+            .zip(search_blobs)
+            .map(|(row, blob)| (row.summary.id.clone(), blob))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    Ok((rows, search_map))
 }
 
 fn load_entry(connection: &Connection, id: &str, include_deleted: bool) -> AppResult<LexicalEntry> {
@@ -2034,7 +2329,7 @@ fn load_entry(connection: &Connection, id: &str, include_deleted: bool) -> AppRe
 }
 
 fn load_forms(connection: &Connection, entry_id: &str) -> AppResult<Vec<EntryForm>> {
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "SELECT id, writing_system_id, text, variant_label, dialect, status, notes, sort_order
          FROM entry_forms WHERE entry_id = ?1 ORDER BY sort_order, id",
     )?;
@@ -2054,7 +2349,68 @@ fn load_forms(connection: &Connection, entry_id: &str) -> AppResult<Vec<EntryFor
 }
 
 fn load_senses(connection: &Connection, entry_id: &str) -> AppResult<Vec<Sense>> {
-    let mut statement = connection.prepare(
+    let mut forms_by_example: HashMap<String, Vec<ExampleForm>> = HashMap::new();
+    {
+        let mut statement = connection.prepare_cached(
+            "SELECT f.example_id, f.id, f.writing_system_id, f.text, f.sort_order
+             FROM example_forms f
+             JOIN examples x ON x.id = f.example_id
+             JOIN senses s ON s.id = x.sense_id
+             WHERE s.entry_id = ?1
+             ORDER BY f.example_id, f.sort_order, f.id",
+        )?;
+        let rows = statement.query_map(params![entry_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                ExampleForm {
+                    id: row.get(1)?,
+                    writing_system_id: row.get(2)?,
+                    text: row.get(3)?,
+                    sort_order: row.get(4)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (example_id, form) = row?;
+            forms_by_example.entry(example_id).or_default().push(form);
+        }
+    }
+
+    let mut examples_by_sense: HashMap<String, Vec<Example>> = HashMap::new();
+    {
+        let mut statement = connection.prepare_cached(
+            "SELECT x.sense_id, x.id, x.translation, x.notes, x.sort_order
+             FROM examples x
+             JOIN senses s ON s.id = x.sense_id
+             WHERE s.entry_id = ?1
+             ORDER BY x.sense_id, x.sort_order, x.id",
+        )?;
+        let rows = statement.query_map(params![entry_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (sense_id, id, translation, notes, sort_order) = row?;
+            let forms = forms_by_example.remove(&id).unwrap_or_default();
+            examples_by_sense
+                .entry(sense_id)
+                .or_default()
+                .push(Example {
+                    id,
+                    translation,
+                    notes,
+                    sort_order,
+                    forms,
+                });
+        }
+    }
+
+    let mut statement = connection.prepare_cached(
         "SELECT id, gloss, definition, part_of_speech, semantic_domain, sort_order
          FROM senses WHERE entry_id = ?1 ORDER BY sort_order, id",
     )?;
@@ -2068,67 +2424,25 @@ fn load_senses(connection: &Connection, entry_id: &str) -> AppResult<Vec<Sense>>
             row.get::<_, i64>(5)?,
         ))
     })?;
-    let raw = rows.collect::<Result<Vec<_>, _>>()?;
-    raw.into_iter()
-        .map(|sense| {
-            Ok(Sense {
-                examples: load_examples(connection, &sense.0)?,
-                id: sense.0,
-                gloss: sense.1,
-                definition: sense.2,
-                part_of_speech: sense.3,
-                semantic_domain: sense.4,
-                sort_order: sense.5,
-            })
-        })
-        .collect()
-}
-
-fn load_examples(connection: &Connection, sense_id: &str) -> AppResult<Vec<Example>> {
-    let mut statement = connection.prepare(
-        "SELECT id, translation, notes, sort_order
-         FROM examples WHERE sense_id = ?1 ORDER BY sort_order, id",
-    )?;
-    let rows = statement.query_map(params![sense_id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, Option<String>>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, i64>(3)?,
-        ))
-    })?;
-    let raw = rows.collect::<Result<Vec<_>, _>>()?;
-    raw.into_iter()
-        .map(|example| {
-            Ok(Example {
-                forms: load_example_forms(connection, &example.0)?,
-                id: example.0,
-                translation: example.1,
-                notes: example.2,
-                sort_order: example.3,
-            })
-        })
-        .collect()
-}
-
-fn load_example_forms(connection: &Connection, example_id: &str) -> AppResult<Vec<ExampleForm>> {
-    let mut statement = connection.prepare(
-        "SELECT id, writing_system_id, text, sort_order
-         FROM example_forms WHERE example_id = ?1 ORDER BY sort_order, id",
-    )?;
-    let rows = statement.query_map(params![example_id], |row| {
-        Ok(ExampleForm {
-            id: row.get(0)?,
-            writing_system_id: row.get(1)?,
-            text: row.get(2)?,
-            sort_order: row.get(3)?,
-        })
-    })?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    let mut senses = Vec::new();
+    for row in rows {
+        let (id, gloss, definition, part_of_speech, semantic_domain, sort_order) = row?;
+        let examples = examples_by_sense.remove(&id).unwrap_or_default();
+        senses.push(Sense {
+            id,
+            gloss,
+            definition,
+            part_of_speech,
+            semantic_domain,
+            sort_order,
+            examples,
+        });
+    }
+    Ok(senses)
 }
 
 fn load_relations(connection: &Connection, entry_id: &str) -> AppResult<Vec<EntryRelation>> {
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "SELECT id, target_entry_id, relation_type, fallback_text, notes, sort_order
          FROM entry_relations WHERE source_entry_id = ?1 ORDER BY sort_order, id",
     )?;
@@ -2564,6 +2878,215 @@ mod tests {
             .write_to(&mut output, image::ImageFormat::Png)
             .expect("encode test PNG");
         output.into_inner()
+    }
+
+    #[test]
+    #[ignore = "manual performance benchmark"]
+    fn benchmark_large_project_hot_paths() {
+        let (_directory, mut session) = create_session();
+        let ws = session.snapshot().expect("snapshot").writing_systems;
+        let primary_id = ws[0].id.clone();
+        let ipa_id = super::new_id();
+        session
+            .update_settings(UpdateProjectSettingsRequest {
+                name: "Bench".into(),
+                language_name: Some("BenchLang".into()),
+                language_code: Some("bch".into()),
+                analysis_language: Some("zh-TW".into()),
+                description: None,
+                writing_systems: vec![
+                    ws[0].clone(),
+                    WritingSystem {
+                        id: ipa_id.clone(),
+                        name: "IPA".into(),
+                        kind: "phonetic".into(),
+                        script_code: Some("Latn".into()),
+                        language_tag: None,
+                        display_role: Some("secondary".into()),
+                        sort_order: 1,
+                        font_family: None,
+                        notes: None,
+                    },
+                ],
+                part_of_speech_options: vec!["名詞".into(), "動詞".into()],
+                semantic_domain_options: vec!["自然".into(), "動作".into(), "親屬".into()],
+            })
+            .expect("update settings");
+        session
+            .save_entry_sort_settings(EntrySortSettingsV2 {
+                version: 2,
+                mode: EntrySortMode::Auto,
+                source: EntrySortSource::WritingSystem,
+                writing_system_id: primary_id.clone(),
+                alphabet: vec![
+                    "a", "b", "c", "ch", "d", "e", "g", "h", "i", "k", "l", "m", "n", "ng", "o",
+                    "p", "q", "r", "s", "t", "u", "w", "y",
+                ]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            })
+            .expect("sort settings");
+
+        let syllables = ["nga", "cha", "ba", "ka", "ma", "ta", "sa", "la", "pa", "ra"];
+        let domains = ["自然", "動作", "親屬"];
+        let project_id = super::project_id(&session.connection).expect("project id");
+        let now = super::now();
+        let mut target_entry_id = String::new();
+        {
+            let tx = session.connection.transaction().expect("tx");
+            for i in 0..3000 {
+                let entry_id = format!("entry-{i:05}");
+                if i == 1500 {
+                    target_entry_id = entry_id.clone();
+                }
+                let word = format!(
+                    "{}{}{}",
+                    syllables[i % syllables.len()],
+                    syllables[(i / 10) % syllables.len()],
+                    i
+                );
+                tx.execute(
+                    "INSERT INTO lexical_entries (id, project_id, notes, section_override, revision, created_at, updated_at, deleted_at)
+                     VALUES (?1, ?2, NULL, NULL, 1, ?3, ?3, NULL)",
+                    rusqlite::params![entry_id, project_id, now],
+                )
+                .expect("insert entry");
+                tx.execute(
+                    "INSERT INTO entry_forms (id, entry_id, writing_system_id, text, search_key, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                    rusqlite::params![format!("ef1-{i}"), entry_id, primary_id, word, word],
+                )
+                .expect("insert form1");
+                tx.execute(
+                    "INSERT INTO entry_forms (id, entry_id, writing_system_id, text, search_key, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 1)",
+                    rusqlite::params![format!("ef2-{i}"), entry_id, ipa_id, word, word],
+                )
+                .expect("insert form2");
+                for s in 0..2 {
+                    let sense_id = format!("sense-{i}-{s}");
+                    let gloss = format!("義項 {i}-{s}");
+                    tx.execute(
+                        "INSERT INTO senses (id, entry_id, gloss, definition, part_of_speech, semantic_domain, sort_order, search_key)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        rusqlite::params![
+                            sense_id,
+                            entry_id,
+                            gloss,
+                            format!("定義說明 {i}"),
+                            if s == 0 { "名詞" } else { "動詞" },
+                            domains[(i + s) % domains.len()],
+                            s as i64,
+                            format!("義項 {i}-{s}\n定義說明 {i}"),
+                        ],
+                    )
+                    .expect("insert sense");
+                    if i == 1500 {
+                        for e in 0..5 {
+                            let ex_id = format!("ex-{i}-{s}-{e}");
+                            tx.execute(
+                                "INSERT INTO examples (id, sense_id, translation, notes, sort_order)
+                                 VALUES (?1, ?2, ?3, NULL, ?4)",
+                                rusqlite::params![ex_id, sense_id, format!("例句翻譯 {e}"), e as i64],
+                            )
+                            .expect("insert example");
+                            tx.execute(
+                                "INSERT INTO example_forms (id, example_id, writing_system_id, text, sort_order)
+                                 VALUES (?1, ?2, ?3, ?4, 0)",
+                                rusqlite::params![format!("exf-{i}-{s}-{e}"), ex_id, primary_id, word],
+                            )
+                            .expect("insert example form");
+                        }
+                    }
+                }
+            }
+            tx.commit().expect("commit");
+        }
+
+        // Warmup
+        let all = session.query_entries("").expect("warmup");
+        assert_eq!(all.len(), 3000);
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..10 {
+            let res = session.query_entries("").expect("query all");
+            assert_eq!(res.len(), 3000);
+        }
+        let query_all_ms = t0.elapsed().as_secs_f64() * 1000.0 / 10.0;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..20 {
+            let res = session.query_entries("nga").expect("search");
+            assert!(!res.is_empty());
+        }
+        let search_broad_ms = t1.elapsed().as_secs_f64() * 1000.0 / 20.0;
+
+        let t2 = std::time::Instant::now();
+        for _ in 0..50 {
+            let res = session.query_entries("nganga1500").expect("search narrow");
+            assert_eq!(res.len(), 1);
+        }
+        let search_narrow_ms = t2.elapsed().as_secs_f64() * 1000.0 / 50.0;
+
+        let t3 = std::time::Instant::now();
+        for _ in 0..200 {
+            let loaded = session.load_entry(&target_entry_id).expect("load entry");
+            assert_eq!(loaded.senses.len(), 2);
+        }
+        let load_entry_us = t3.elapsed().as_secs_f64() * 1_000_000.0 / 200.0;
+
+        println!(
+            "BENCH(3000 entries): query_all={query_all_ms:.2}ms | search_broad={search_broad_ms:.2}ms | search_narrow={search_narrow_ms:.2}ms | load_entry={load_entry_us:.1}us"
+        );
+    }
+
+    #[test]
+    fn summary_cache_stays_consistent_across_mutations_and_like_wildcards() {
+        let (_directory, mut session) = create_session();
+        let ws_id = session.snapshot().expect("snapshot").writing_systems[0]
+            .id
+            .clone();
+        let mut first = session.create_entry().expect("create first");
+        first.forms.push(EntryForm {
+            id: super::new_id(),
+            writing_system_id: ws_id.clone(),
+            text: "100% pure".into(),
+            variant_label: None,
+            dialect: None,
+            status: None,
+            notes: None,
+            sort_order: 0,
+        });
+        let first = session
+            .save_entry(SaveEntryRequest {
+                expected_revision: first.revision,
+                entry: first,
+            })
+            .expect("save first");
+        assert_eq!(session.query_entries("").expect("all").len(), 1);
+        assert_eq!(
+            session.query_entries("pure").expect("cached search").len(),
+            1
+        );
+        assert_eq!(
+            session
+                .query_entries("100%")
+                .expect("wildcard search")
+                .len(),
+            1
+        );
+
+        session
+            .delete_entry(DeleteEntryRequest {
+                id: first.id.clone(),
+                expected_revision: first.revision,
+            })
+            .expect("delete");
+        assert!(session.query_entries("").expect("after delete").is_empty());
+
+        session.restore_entry(&first.id).expect("restore");
+        assert_eq!(session.query_entries("").expect("after restore").len(), 1);
     }
 
     #[test]
