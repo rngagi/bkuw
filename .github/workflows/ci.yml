@@ -161,6 +161,16 @@ jobs:
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
       - run: pnpm test:rust
       - run: pnpm tauri build --no-bundle --features e2e --config src-tauri/tauri.e2e.conf.json --target ${{ matrix.target }}
+      - name: Stage audio resources beside the unbundled test application
+        shell: bash
+        run: |
+          destination="src-tauri/target/${{ matrix.target }}/release/resources/audio"
+          mkdir -p "$destination"
+          cp -R src-tauri/resources/audio/. "$destination/"
+          suffix=""
+          if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=".exe"; fi
+          test -f "$destination/ffmpeg$suffix"
+          test -f "$destination/ffprobe$suffix"
       - run: pnpm test:e2e
         env:
           BKUW_E2E_APPLICATION: ./src-tauri/target/${{ matrix.target }}/release/${{ matrix.binary }}
